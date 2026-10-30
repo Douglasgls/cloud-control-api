@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.dtos.environment_sync import PublishedTailscaleNodeSnapshotDTO
@@ -15,10 +15,15 @@ def parse_datetime(val) -> datetime | None:
     if not val:
         return None
     if isinstance(val, datetime):
-        return val
+        if val.tzinfo is None:
+            return val.replace(tzinfo=timezone.utc)
+        return val.astimezone(timezone.utc)
     if isinstance(val, str):
         try:
-            return datetime.fromisoformat(val.replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                return dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
         except ValueError:
             pass
     return None
@@ -28,6 +33,16 @@ class PublishedNodeSyncService:
     def __init__(self, db: Session) -> None:
         self.db = db
         self.repository = PublishedNodeRepository(db)
+
+    @staticmethod
+    def _datetimes_differ(dt1: datetime | None, dt2: datetime | None) -> bool:
+        if dt1 is None and dt2 is None:
+            return False
+        if dt1 is None or dt2 is None:
+            return True
+        aware1 = dt1 if dt1.tzinfo is not None else dt1.replace(tzinfo=timezone.utc)
+        aware2 = dt2 if dt2.tzinfo is not None else dt2.replace(tzinfo=timezone.utc)
+        return aware1 != aware2
 
     def sync_node(self, published_container_id: str, node_dto: PublishedTailscaleNodeSnapshotDTO | None) -> PublishedNode | None:
         existing = self.repository.get_by_container_id(published_container_id)
@@ -60,7 +75,7 @@ class PublishedNodeSyncService:
                 existing.node_key != node_dto.node_key or
                 existing.tailscale_ip != node_dto.tailscale_ip or
                 existing.online != node_dto.online or
-                existing.last_sync != last_sync
+                self._datetimes_differ(existing.last_sync, last_sync)
             )
 
             if has_changes:

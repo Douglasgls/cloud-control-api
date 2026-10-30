@@ -22,7 +22,8 @@ class AccessTokenRepository:
         token_hash: str,
         expires_at: datetime | None,
         active: bool,
-        revoked_at: datetime | None
+        revoked_at: datetime | None,
+        description: str | None = None,
     ) -> AccessToken:
         token = AccessToken(
             published_container_id=published_container_id,
@@ -30,7 +31,8 @@ class AccessTokenRepository:
             token_hash=token_hash,
             expires_at=expires_at,
             active=active,
-            revoked_at=revoked_at
+            revoked_at=revoked_at,
+            description=description,
         )
         self.db.add(token)
         self.db.flush()
@@ -43,11 +45,14 @@ class AccessTokenRepository:
         api_local_token_id: str | None,
         expires_at: datetime | None,
         active: bool,
-        revoked_at: datetime | None
+        revoked_at: datetime | None,
+        description: str | None = None,
     ) -> AccessToken:
         token.api_local_token_id = api_local_token_id
         token.expires_at = expires_at
         token.active = active
         token.revoked_at = revoked_at
+        if description is not None:
+            token.description = description
         self.db.flush()
         return token

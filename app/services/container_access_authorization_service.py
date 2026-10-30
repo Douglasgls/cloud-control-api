@@ -60,8 +60,12 @@ class ContainerAccessAuthorizationService:
 
     def _validate_token_not_expired(self, context: AuthorizedConnectionContext) -> Optional[ValidationResult]:
         if context.access_token and context.access_token.expires_at is not None:
-            expires_at = context.access_token.expires_at
-            now = datetime.now(timezone.utc) if expires_at.tzinfo is not None else datetime.now()
+            expires_at = (
+                context.access_token.expires_at
+                if context.access_token.expires_at.tzinfo is not None
+                else context.access_token.expires_at.replace(tzinfo=timezone.utc)
+            )
+            now = datetime.now(timezone.utc)
             if expires_at <= now:
                 return ValidationResult(
                     allowed=False,
@@ -114,7 +118,6 @@ class ContainerAccessAuthorizationService:
         return None
 
     def _validate_node_exists(self, context: AuthorizedConnectionContext) -> Optional[ValidationResult]:
-        print(context)
         if context.published_node is None:
             return ValidationResult(
                 allowed=False,

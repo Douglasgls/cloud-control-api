@@ -58,10 +58,16 @@ class ConnectionProvisionService:
         )
 
         # Set connection expiration (5 minutes default TTL for handshake completion)
-        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
-        ttl_expires_at = now_naive + timedelta(minutes=5)
-        if preauth_key.expiration and preauth_key.expiration < ttl_expires_at:
-            ttl_expires_at = preauth_key.expiration
+        now_utc = datetime.now(timezone.utc)
+        ttl_expires_at = now_utc + timedelta(minutes=5)
+        if preauth_key.expiration:
+            key_exp = (
+                preauth_key.expiration
+                if preauth_key.expiration.tzinfo is not None
+                else preauth_key.expiration.replace(tzinfo=timezone.utc)
+            )
+            if key_exp < ttl_expires_at:
+                ttl_expires_at = key_exp
 
         # 3 & 4: Create Connection record in DB (status=PENDING)
         connection = self.connection_repo.create(
@@ -69,7 +75,7 @@ class ConnectionProvisionService:
             access_token_id=context.access_token.id,
             headscale_preauth_key_id=preauth_key.id,
             status=ConnectionStatus.PENDING,
-            expires_at=ttl_expires_at,
+            expires_at=ttl_expires_at.replace(tzinfo=None),
         )
 
         self.db.commit()

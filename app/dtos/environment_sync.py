@@ -35,6 +35,7 @@ class PublishedAccessTokenSnapshotDTO(BaseModel):
     expires_at: Optional[datetime | str] = None
     active: bool = True
     revoked_at: Optional[datetime | str] = None
+    description: Optional[str] = None
 
 
 class PublishedContainerSnapshotDTO(BaseModel):

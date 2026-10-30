@@ -179,6 +179,46 @@ def test_validation_3_token_expired(db_session):
     assert result.code == ValidationCode.TOKEN_EXPIRED
 
 
+def test_validation_3_token_short_lived_valid_naive_utc(db_session):
+    raw_token, access_token, container, env, node = create_full_valid_setup(db_session)
+    # 10 minutes in the future, naive UTC as stored by SQLite/Postgres TIMESTAMP WITHOUT TIME ZONE
+    access_token.expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).replace(tzinfo=None)
+    db_session.commit()
+
+    resolver = ClientConnectionResolver(db_session)
+    ctx = resolver.resolve(raw_token)
+    service = ContainerAccessAuthorizationService()
+    result = service.authorize(ctx)
+    assert result.allowed is True
+
+
+def test_validation_3_token_short_lived_valid_aware_utc(db_session):
+    raw_token, access_token, container, env, node = create_full_valid_setup(db_session)
+    # 1 hour in the future with explicit UTC timezone
+    access_token.expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    db_session.commit()
+
+    resolver = ClientConnectionResolver(db_session)
+    ctx = resolver.resolve(raw_token)
+    service = ContainerAccessAuthorizationService()
+    result = service.authorize(ctx)
+    assert result.allowed is True
+
+
+def test_validation_3_token_expired_recent_utc(db_session):
+    raw_token, access_token, container, env, node = create_full_valid_setup(db_session)
+    # Expired 1 minute ago in UTC
+    access_token.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db_session.commit()
+
+    resolver = ClientConnectionResolver(db_session)
+    ctx = resolver.resolve(raw_token)
+    service = ContainerAccessAuthorizationService()
+    result = service.authorize(ctx)
+    assert result.allowed is False
+    assert result.code == ValidationCode.TOKEN_EXPIRED
+
+
 def test_validation_4_environment_not_found():
     service = ContainerAccessAuthorizationService()
     token = AccessToken(published_container_id="1", token_hash="h", active=True)
