@@ -11,6 +11,14 @@
         reverse_proxy api:8000
     }
 
+    # Tráfego DERP e serviços do Headscale na porta 443
+    handle /derp* {
+        reverse_proxy headscale:8080
+    }
+    handle /bootstrap-dns* {
+        reverse_proxy headscale:8080
+    }
+
     # Frontend SPA (React/Vite - Cloud Control App)
     handle {
         root * /srv/app/dist
