@@ -138,3 +138,4 @@ echo "Próximos passos:"
 echo "1. No Proxmox: aponte o agente para wss://$DOMAIN/api/ws/agent"
 echo "2. No Cliente: configure CLOUD_API_URL=https://$DOMAIN/api"
 echo "=========================================================="
+

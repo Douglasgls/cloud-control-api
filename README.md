@@ -4,7 +4,7 @@ O **Cloud Control API** é o backend central da plataforma de conectividade sob 
 
 ---
 
-## 🚀 Tecnologias
+##  Tecnologias
 
 - **Linguagem & Runtime:** Python 3.13 com gerenciamento de dependências ultrarrápido via [uv](https://github.com/astral-sh/uv).
 - **Framework Web:** [FastAPI](https://fastapi.tiangolo.com/) com rotas REST e WebSockets assíncronos.
@@ -15,7 +15,7 @@ O **Cloud Control API** é o backend central da plataforma de conectividade sob 
 
 ---
 
-## 📁 Estrutura do Repositório
+##  Estrutura do Repositório
 
 ```text
 cloud_control_api/
