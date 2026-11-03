@@ -1,0 +1,26 @@
+{
+    default_sni 192.168.0.181
+}
+
+# 1. Portal Web (Frontend) + Cloud Control API (Porta 443 HTTPS)
+192.168.0.181, localhost {
+    tls internal
+
+    # Chamadas para a API FastAPI
+    handle /api* {
+        reverse_proxy api:8000
+    }
+
+    # Frontend SPA (React/Vite - Cloud Control App)
+    handle {
+        root * /srv/app/dist
+        file_server
+        try_files {path} {path}/ /index.html
+    }
+}
+
+# 2. Servidor de VPN Headscale (Porta 8443 HTTPS)
+192.168.0.181:8443, localhost:8443 {
+    tls internal
+    reverse_proxy headscale:8080
+}

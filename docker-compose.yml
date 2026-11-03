@@ -1,0 +1,47 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cloud_control_api
+    restart: unless-stopped
+    ports:
+      # Expõe a porta 8000 para acesso direto ou via proxy reverso (Caddy / Nginx)
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      # Sobrescreve o host do banco caso use o serviço interno 'db'
+      - DATABASE_URL=postgresql://admin:admin@db:5432/cloud_control_api
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - cloud_network
+
+  db:
+    image: postgres:16-alpine
+    container_name: cloud_control_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+      POSTGRES_DB: cloud_control_api
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d cloud_control_api"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cloud_network
+
+volumes:
+  postgres_data:
+
+networks:
+  cloud_network:
+    driver: bridge

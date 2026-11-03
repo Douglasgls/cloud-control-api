@@ -1,0 +1,18 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cloud_control_api
+    restart: always
+    ports:
+      # Escuta apenas na interface local (127.0.0.1) para que o Caddy faça o proxy com SSL
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    networks:
+      - meu-banco_default
+
+networks:
+  meu-banco_default:
+    external: true
