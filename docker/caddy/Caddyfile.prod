@@ -30,3 +30,4 @@
 # vpn.{$DOMAIN:douglaspaz.site} {
 #     reverse_proxy headscale:8080
 # }
+

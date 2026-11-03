@@ -191,3 +191,27 @@ docker ps -f name=cloud_prod_api
 | **Comando `update-ca-certificates`** | Obrigatório no Proxmox e no Cliente | **Desnecessário** (Zero comandos de certificado) |
 | **Avisos no Navegador** | Alerta de "Potencial risco de segurança" | Cadeado verde/seguro instantâneo |
 | **Conexão Proxmox** | Requer envio do arquivo `.crt` | Conecta direto via WSS e HTTPS |
+
+---
+
+## 9. ⚡ Automação Total: Script de Setup em Comando Único
+
+Para que você não precise executar cada passo manualmente na VPS, criamos o script automatizado [`scripts/setup_vps_production.sh`](file:///home/douglas/Documents/project_tcc/cloud_control_api/scripts/setup_vps_production.sh).
+
+### Como Usar na VPS:
+Ao clonar o repositório em uma VPS limpa, execute um único comando passando o seu domínio:
+
+```bash
+./scripts/setup_vps_production.sh douglaspaz.site
+```
+
+### O que o script faz sozinho:
+1. **Configuração de Segredos:** Gera senhas fortes aleatórias para o PostgreSQL (`openssl rand -hex 16`) e para o `JWT_SECRET_KEY`, gravando no `.env`.
+2. **Atualização Dinâmica do Domínio:** Atualiza o domínio no `Caddyfile.prod` e no `config.prod.yaml` do Headscale.
+3. **Frontend Placeholder:** Prepara o diretório `/var/www/cloud-control-app` com uma página inicial de status para que o Caddy não falhe na inicialização.
+4. **Inicialização da Base:** Sobe o PostgreSQL e o Headscale em segundo plano.
+5. **Geração Automática de API Key:** Aguarda o Headscale ficar pronto, cria o usuário `default` e gera uma chave de API válida por 365 dias, injetando-a automaticamente no `.env`.
+6. **Deploy Completo da API e Caddy:** Constrói a imagem da API, roda as migrações do Alembic (`alembic upgrade head`) e inicia o Caddy, solicitando o certificado SSL público via Let's Encrypt.
+7. **Exibe o Sumário Final:** Mostra a lista de containers ativos e as URLs finais de acesso.
+
+
