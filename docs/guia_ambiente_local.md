@@ -1,100 +1,247 @@
-# Guia de Execução Local: Bancada Completa da Cloud Control
+# Guia Completo de Execução e Reprodução Ponta a Ponta: Cloud Control, Proxmox e Cloud Client
 
-Este guia documenta como rodar o ecossistema completo da **Cloud Control** (Frontend SPA + API FastAPI + PostgreSQL + Headscale VPN + Caddy HTTPS) de forma 100% autônoma e descartável no seu computador, para testes de bancada com o Proxmox.
-
----
-
-## 1. Arquitetura da Bancada Local
-
-Todo o ecossistema roda através de containers Docker:
-
-```
-                  ┌─────────────────────────────────────┐
-                  │          CLIENTES / BROWSER         │
-                  └──────────────────┬──────────────────┘
-                                     │
-                 ┌───────────────────┴───────────────────┐
-                 │ (Porta 443 HTTPS)     (Porta 8443)    │
-                 ▼                                       ▼
-    ┌─────────────────────────┐             ┌─────────────────────────┐
-    │  Caddy (Frontend SPA &  │             │   Headscale (Controle   │
-    │  Rotas /api da FastAPI) │             │      VPN Tailscale)     │
-    └────────────┬────────────┘             └─────────────────────────┘
-                 │
-                 ▼ (Porta 8000 interna)
-    ┌─────────────────────────┐
-    │    Cloud Control API    │
-    └────────────┬────────────┘
-                 │
-                 ▼ (Porta 5432 interna)
-    ┌─────────────────────────┐
-    │       PostgreSQL        │
-    └─────────────────────────┘
-```
-
-| Componente | Endereço Local | Descrição |
-| :--- | :--- | :--- |
-| **Portal Web (Frontend)** | `https://<IP_LOCAL>/` | Interface SPA do `cloud-control-app` (login, criação de ambientes e visualização de tokens) |
-| **Cloud Control API** | `https://<IP_LOCAL>/api` | API REST e WebSockets do FastAPI (com migrações automáticas do Alembic) |
-| **Servidor Headscale** | `https://<IP_LOCAL>:8443` | Endpoint de coordenação e autenticação VPN do Tailscale |
-| **PostgreSQL** | `localhost:5432` | Banco de dados relacional oficial |
+Este documento descreve detalhadamente a arquitetura, o passo a passo de configuração e as lições aprendidas para configurar e reproduzir do zero o ecossistema completo da **Cloud Control**:
+1. **Cloud Local (PC Principal)**: Docker com Caddy (HTTPS), FastAPI Backend, PostgreSQL, Headscale (VPN WireGuard/DERP) e Frontend SPA.
+2. **Proxmox VE (Servidor Remoto)**: Agente de automação (`proxmox-manager-api`) e Container LXC publicado na malha (`100.64.0.1`).
+3. **Cloud Client (Notebook do Usuário)**: Aplicação CLI/Wails que autentica por token, ingressa na malha e abre túneis locais para serviços (ex: FileGator, SSH).
 
 ---
 
-## 2. Como Inicializar a Bancada Local
+## 1. Arquitetura e Fluxo de Comunicação
 
-Basta executar um único comando na raiz do projeto:
+```mermaid
+flowchart TD
+    subgraph Client["Notebook Cliente (192.168.0.158)"]
+        CLI["cloud-client (CLI / GUI)"]
+        LocalPorts["Portas Locais\n(ex: 127.0.0.1:8091)"]
+        Browser["Navegador (Firefox)\nhttp://teste.interno:8091"]
+    end
 
+    subgraph CloudPC["Cloud Local (192.168.0.181)"]
+        Caddy["Caddy Reverse Proxy\n(:80, :443, :8443)"]
+        API["Cloud Control API\n(:8000 interno)"]
+        DB[(PostgreSQL 16\n:5432)]
+        Headscale["Headscale VPN\n(:8080 interno, :3478 UDP)"]
+        Frontend["Frontend SPA\n(LXC Connect)"]
+    end
+
+    subgraph Proxmox["Proxmox VE (192.168.0.175)"]
+        Agent["Proxmox Agent\n(proxmox-manager-api)"]
+        subgraph LXC["Container LXC 100 (teste)"]
+            TS_LXC["Tailscale Node\n(100.64.0.1)"]
+            FileGator["FileGator / Apache\n(:8080)"]
+            SSH["OpenSSH\n(:22)"]
+        end
+    end
+
+    %% Fluxo de Controle
+    Browser -->|HTTP| LocalPorts
+    LocalPorts -->|SOCKS5 / WireGuard| CLI
+    CLI -->|1. HTTPS POST /api/client/connect| Caddy
+    Caddy -->|/api*| API
+    API -->|Consulta Banco| DB
+    API -->|Cria PreAuthKey| Headscale
+    Agent <-->|WebSocket Seguro| API
+
+    %% Fluxo de Rede Mesh / DERP
+    CLI -->|2. Ingressa na VPN :8443 e DERP :443| Caddy
+    Caddy -->|/derp* e :8443| Headscale
+    TS_LXC <-->|DERP Relay / WireGuard| Headscale
+    CLI <===>|Túnel P2P Criptografado| TS_LXC
+```
+
+---
+
+## 2. Passo 1: Subindo a Cloud Local (PC Principal)
+
+### 2.1 Estrutura de Containers
+A stack local é 100% orquestrada via Docker Compose:
+- **`local_cloud_caddy`**: Ponto único de terminação TLS/HTTPS para o IP da máquina (`192.168.0.181`). Serve o Frontend na raiz `/`, repassa `/api*` para o backend, repassa `/derp*` na porta `443` para o Headscale e escuta na porta `8443` para a coordenação do Tailscale.
+- **`local_cloud_api`**: Backend FastAPI com migrações automáticas do Alembic (`entrypoint.sh`).
+- **`local_cloud_db`**: PostgreSQL 16 Alpine.
+- **`local_cloud_headscale`**: Servidor de controle Tailscale/Headscale com DERP embutido.
+
+### 2.2 Inicialização Automatizada
+Na raiz do repositório `cloud_control_api`, execute:
 ```bash
 ./scripts/setup_local_cloud.sh
 ```
 
-O script cuidará de:
-1. Detectar o IP local da sua máquina na rede (ex: `192.168.0.181`).
-2. Configurar os arquivos do Headscale e do Caddy dinamicamente.
-3. Subir o PostgreSQL e o Headscale.
-4. Gerar automaticamente a chave de API do Headscale e injetá-la na API FastAPI.
-5. Subir a **Cloud Control API** executando as migrações do banco.
-6. Subir o **Caddy**, emitindo certificados HTTPS válidos localmente e servindo o Frontend compilado.
-7. Exportar o certificado raiz para `docker/certs/caddy-root.crt`.
+Esse script executa automaticamente:
+1. Detecção do IP local ativo na interface de rede (ex: `192.168.0.181`).
+2. Ajuste dinâmico do `Caddyfile` e `config.yaml` do Headscale com o IP correto.
+3. Subida do PostgreSQL e Headscale via `docker-compose.local.yml`.
+4. Geração de chave de API administrativa do Headscale (`headscale apikeys create`).
+5. Subida da API FastAPI aplicando automaticamente todas as migrações (`alembic upgrade head`).
+6. Subida do Caddy com certificados locais emitidos pela CA interna (`tls internal`).
+7. Exportação do certificado raiz para `docker/certs/caddy-root.crt`.
+
+### 2.3 Validação da Cloud
+Teste os endpoints da Cloud:
+```bash
+# Healthcheck da API (HTTPS)
+curl -k https://192.168.0.181/api/health
+
+# Healthcheck do Headscale (HTTPS)
+curl -k https://192.168.0.181:8443/health
+
+# Handshake do DERP Relay (deve retornar HTTP 426)
+curl -k -i https://192.168.0.181/derp
+```
 
 ---
 
-## 3. Acessando a Interface Web (Frontend)
+## 3. Passo 2: Integrando o Proxmox e o Container LXC
 
-Abra o seu navegador (Firefox/Chrome) em:
-```text
-https://<SEU_IP_LOCAL>/
+Para que o Proxmox e os containers confiem na autoridade certificadora local do Caddy, instale o certificado raiz emitido pela Cloud.
+
+### 3.1 Instalar o Certificado Raiz no Proxmox e no LXC
+No PC principal, envie o certificado raiz para o Proxmox:
+```bash
+scp docker/certs/caddy-root.crt root@192.168.0.175:/usr/local/share/ca-certificates/caddy-root.crt
 ```
-> Como o certificado é gerado pela autoridade local do Caddy (`tls internal`), aceite o aviso de segurança inicial do navegador. Você verá a tela da **Proxmox Cloud / Cloud Control App** pronta para login e criação de ambientes!
+
+Acesse o Proxmox e atualize as autoridades de certificação:
+```bash
+ssh root@192.168.0.175
+
+# Atualiza no host do Proxmox
+update-ca-certificates
+
+# Copia e atualiza dentro do container LXC (ex: VMID 100)
+pct push 100 /usr/local/share/ca-certificates/caddy-root.crt /usr/local/share/ca-certificates/caddy-root.crt
+pct exec 100 -- update-ca-certificates
+```
+
+### 3.2 O Papel do Proxmox Agent (`proxmox-manager-api`)
+1. O agente conecta à Cloud via WebSocket em `wss://192.168.0.181/api/ws/agent`.
+2. Ao publicar um container no painel web, a Cloud envia a ordem de provisionamento com a `preauth_key` e o `headscale_url` (`https://192.168.0.181:8443`).
+3. O agente executa dentro do container:
+   ```bash
+   pct exec 100 -- tailscale up --login-server https://192.168.0.181:8443 --authkey <PREAUTH_KEY> --hostname teste --reset
+   ```
+4. O container ganha um IP virtual da malha (ex: `100.64.0.1`) e passa a figurar como **ONLINE** na Cloud.
 
 ---
 
-## 4. Conectando a VM do Proxmox
+## 4. Passo 3: Configurando e Conectando o Cliente (`cloud-cliente`)
 
-Para que a sua máquina virtual no Proxmox consiga se comunicar com a Cloud Local:
+No notebook de trabalho (cliente Linux), siga os passos abaixo:
 
-### 1. Enviar o certificado para a VM
+### 4.1 Instalar o Certificado Raiz da Cloud
+Para que o Go e o Tailscale validem o SSL sem flags inseguras:
 ```bash
-scp docker/certs/caddy-root.crt root@<IP_DA_VM>:/usr/local/share/ca-certificates/
-```
-
-### 2. Confiar no certificado na VM
-```bash
+sudo cp caddy-root.crt /usr/local/share/ca-certificates/caddy-root.crt
 sudo update-ca-certificates
 ```
 
-### 3. Conectar o Tailscale à Cloud Local
+### 4.2 Desativar o Tailscaled do Sistema Operacional (Conflito de Porta)
+O `cloud-client` possui seu próprio daemon embutido que roda em modo de rede de usuário (`--tun=userspace-networking`). Se o serviço do sistema estiver ativo, ele trava a porta e o socket:
 ```bash
-tailscale up --login-server https://<SEU_IP_LOCAL>:8443
+sudo systemctl stop tailscaled
+sudo systemctl disable tailscaled
 ```
+
+### 4.3 Ajustar o Arquivo `.env` do Cliente
+No diretório do projeto `cloud-cliente`:
+```env
+CLOUD_API_URL=https://192.168.0.181/api
+```
+> [!IMPORTANT]
+> **Nunca inclua a porta `:8000`** na URL da Cloud! A porta 8000 é HTTP puro. Todo tráfego seguro deve passar pela porta padrão `443` gerenciada pelo Caddy.
+
+### 4.4 Garantir Permissões de Usuário
+O cliente grava estado em `~/.cloud-client/state/`. Certifique-se de que nenhum arquivo pertença ao `root`:
+```bash
+sudo chown -R $USER:$USER ~/.cloud-client
+```
+
+### 4.5 Executando a Conexão
+Para conectar via terminal usando o token obtido no painel da Cloud:
+```bash
+./build/bin/cloud-client connect <SEU_TOKEN_DE_ACESSO> --debug
+```
+
+Fluxo executado pelo cliente:
+1. Envia POST seguro para `https://192.168.0.181/api/client/connect`.
+2. Recebe as credenciais (`login_server: https://192.168.0.181:8443`, `preauth_key`, `tailscale_ip: 100.64.0.1`).
+3. Inicializa o `tailscaled` embutido com proxy SOCKS5 em `127.0.0.1:1055`.
+4. Ingressa na malha Headscale e confirma a sessão na Cloud.
+5. Inicia os proxies de encaminhamento de portas locais (`forwardings.json`).
 
 ---
 
-## 5. Como Resetar o Ambiente
+## 5. Passo 4: Mapeamento de Portas e Acesso no Navegador
 
-Se quiser desligar todos os containers e apagar os dados de teste:
+### 5.1 Como Funciona o Redirecionamento de Portas
+O arquivo `~/.cloud-client/forwardings.json` define os mapeamentos de portas locais para portas do container de destino:
+
+```json
+{
+  "teste": [
+    {
+      "id": "filegator",
+      "name": "filegator",
+      "remote_port": 8080,
+      "local_port": 8091,
+      "enabled": true
+    }
+  ]
+}
+```
+* **Porta Remota (Container)**: `8080` (porta real onde o Apache/FileGator escuta dentro do LXC).
+* **Porta Local (Cliente)**: `8091` (porta aberta na máquina do usuário em `127.0.0.1`).
+
+### 5.2 Resolução de Nomes `.interno`
+Para acessar usando o domínio amigável `teste.interno`:
+Adicione ao `/etc/hosts` do cliente:
+```text
+127.0.0.1 teste.interno
+```
+
+### 5.3 Acesso no Navegador (Atenção ao Firefox!)
+No navegador (Firefox ou Chrome), acesse:
+
+👉 **`http://teste.interno:8091`**  
+*(ou **`http://localhost:8091`**)*
+
+> [!WARNING]
+> **Obrigatório incluir `http://` no início!**  
+> Se você digitar apenas `teste.interno:8091`, navegadores como o Firefox não reconhecem `.interno` como um domínio público de internet e interpretam o texto antes dos dois pontos como um protocolo de aplicativo (como `mailto:` ou `steam:`), exibindo o pop-up: *"Open the teste.interno link with System Handler?"*. Com `http://`, o navegador processa a requisição web imediatamente.
+
+---
+
+## 6. Gotchas e Problemas Conhecidos Solucionados
+
+| Problema Encontrado | Causa Raiz | Solução Aplicada |
+| :--- | :--- | :--- |
+| `server gave HTTP response to HTTPS client` | A URL foi configurada com `:8000` (`https://...:8000`), mas a porta 8000 é HTTP puro do FastAPI. | Usar `https://192.168.0.181/api` (porta 443 do Caddy). |
+| LXC Proxmox não conecta no Headscale | O backend enviava `headscale_url = http://headscale:8080` (resolvível apenas dentro da rede Docker). | Adicionado `effective_headscale_public_url` no backend para enviar `https://192.168.0.181:8443`. |
+| Falha no DERP Relay (`<!DOCTYPE html> ... LXC Connect`) | O Tailscale tenta conectar em `https://.../derp` na porta 443, mas o Caddy servia a SPA do Frontend. | Adicionado `handle /derp* { reverse_proxy headscale:8080 }` no bloco da porta 443 do Caddy. |
+| `dial unix .../tailscaled.sock: permission denied` | Arquivo `tailscaled.state` foi criado por execução anterior com `sudo`. | Executar `sudo chown -R $USER:$USER ~/.cloud-client` e rodar o cliente sem `sudo`. |
+| Conflito de PID 1540 com Tailscale do sistema | O serviço `tailscaled.service` do systemd estava rodando na máquina cliente. | `sudo systemctl stop tailscaled && sudo systemctl disable tailscaled`. |
+| Firefox pergunta se quer abrir com "System Handler" | Digitação sem protocolo (`teste.interno:8091`). O navegador interpreta como URI scheme. | Acessar explicitamente com **`http://`** (`http://teste.interno:8091`). |
+
+---
+
+## 7. Comandos Rápidos de Diagnóstico
 
 ```bash
-docker compose -f docker-compose.local.yml down -v
+# 1. Verificar containers na Cloud
+docker ps
+
+# 2. Listar nós registrados no Headscale
+docker exec local_cloud_headscale headscale nodes list
+
+# 3. Testar comunicação SOCKS5 com o container a partir do cliente
+curl -i -x socks5h://127.0.0.1:1055 http://100.64.0.1:8080/
+
+# 4. Testar o encaminhamento de porta local no cliente
+curl -i http://localhost:8091/
+
+# 5. Visualizar logs do Headscale em tempo real
+docker logs -f local_cloud_headscale
+
+# 6. Visualizar logs do Caddy em tempo real
+docker logs -f local_cloud_caddy
 ```
