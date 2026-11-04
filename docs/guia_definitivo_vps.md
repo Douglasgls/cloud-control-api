@@ -1,142 +1,280 @@
-# Guia Definitivo: Implantação da Cloud Control na VPS em Produção
+# 🏆 Guia Definitivo: Infraestrutura e Deploy da VPS em Produção
 
-Este guia é o documento oficial de referência para implantar o ecossistema completo da **Cloud Control** em uma VPS limpa (Debian 12/Ubuntu 22.04+). Ele consolida todas as etapas práticas, decisões de arquitetura, configurações de DNS/Firewall e lições aprendidas durante a transição do ambiente de bancada local para produção.
+Este documento é o guia oficial e completo para entender, implantar e manter o ecossistema da **Cloud Control** em uma VPS de produção. Ele é dividido em duas partes fundamentais:
+1. **[Parte 1: Como Funciona a Infraestrutura da VPS](#parte-1-como-funciona-a-infraestrutura-da-vps)** (Arquitetura, Docker, Portas, Segurança e Fluxo de Rede).
+2. **[Parte 2: Tutorial Prático Passo a Passo](#parte-2-tutorial-prático-passo-a-passo-do-zero-à-produção)** (Do provisionamento da máquina até a conexão ponta a ponta).
 
 ---
 
-## 1. 🏗️ Visão Geral e Arquitetura do Sistema
+# PARTE 1: Como Funciona a Infraestrutura da VPS
 
-A Cloud Control é uma plataforma de gestão centralizada de infraestrutura privada baseada em Proxmox VE, permitindo publicar containers LXC e acessá-los de forma segura e transparente por clientes remotos via VPN WireGuard em malha (Headscale / Tailscale).
+A VPS atua como o **Painel de Controle Central (Control Plane)** e o **Servidor de Coordenação VPN** de toda a plataforma. Ela não armazena as máquinas virtuais nem os containers dos clientes — quem executa as cargas de trabalho é o seu servidor **Proxmox VE** (local ou em datacenter). A VPS é a ponte segura que gerencia identidades, permissões, sessões e conecta clientes aos seus containers sem expor portas vulneráveis à internet.
+
+---
+
+## 1.1 Diagrama Geral da Infraestrutura
 
 ```mermaid
 flowchart TD
-    User([Usuário / Navegador Web]) -->|TCP 443 HTTPS| Caddy[Caddy 2 Proxy Reverso\nLet's Encrypt SSL Oficial]
-    Agent([Agent Proxmox VE\nRede Privada Local]) -->|WSS /api/ws/agent| Caddy
-    Client([Cliente Desktop\nNotebook Remoto]) -->|HTTPS /api/client/connect| Caddy
-    Client <===>|WireGuard P2P / DERP Relay\nUDP 3478 STUN| Headscale
-
-    subgraph DockerStack ["Stack Docker de Produção (cloud_prod_net)"]
-        Caddy -->|/ (Raiz)| FrontendSPA["Frontend SPA\n(React + Vite)"]
-        Caddy -->|/api*| API["Cloud Control API\n(FastAPI / Uvicorn)"]
-        Caddy -->|vpn.douglaspaz.site:443| Headscale["Headscale VPN\n(Controle & DERP Relay)"]
-        API -->|PostgreSQL TCP 5432| DB[(PostgreSQL 16\nVolume prod_pg_data)]
-        API -->|API REST Interna| Headscale
+    subgraph Internet ["Rede Pública / Internet"]
+        WebUser([Navegador / Usuário Web])
+        AgentHost([Host Proxmox VE\nAgente Local])
+        ClientApp([Notebook / Cliente Desktop\nApp Tailscale Userspace])
     end
+
+    subgraph VPS ["VPS Linux (Ex: Debian 12 / Ubuntu 22.04)"]
+        subgraph PortsIn ["Portas Expostas no Firewall Público"]
+            P80["TCP 80\n(HTTP ACME)"]
+            P443["TCP 443\n(HTTPS Oficial)"]
+            P3478["UDP 3478\n(STUN VPN)"]
+            P22["TCP 22\n(SSH Admin)"]
+        end
+
+        subgraph DockerBridge ["Rede Docker Privada Isolada (cloud_prod_net)"]
+            Caddy["cloud_prod_caddy\n(Caddy 2 Alpine)\nProxy Reverso & SSL Let's Encrypt"]
+            API["cloud_prod_api\n(FastAPI / Python 3.13)\nAPI REST & WebSocket"]
+            Headscale["cloud_prod_headscale\n(Headscale v0.23+)\nControle VPN & DERP Relay"]
+            DB[("cloud_prod_db\n(PostgreSQL 16 Alpine)\nBanco de Dados")]
+        end
+
+        subgraph Volumes ["Armazenamento Persistente (Volumes Docker)"]
+            VolDB[("prod_pg_data\nDados do Banco")]
+            VolHS[("prod_headscale_data\nChaves & DB Headscale")]
+            VolCaddy[("prod_caddy_data\nCertificados SSL Let's Encrypt")]
+            DirFront["/var/www/cloud-control-app\nArquivos Estáticos SPA"]
+        end
+    end
+
+    %% Conexões de Entrada
+    WebUser -->|HTTPS :443| P443
+    AgentHost -->|WSS :443 /api/ws/agent| P443
+    ClientApp -->|HTTPS :443 /api/client/connect| P443
+    ClientApp <===>|WireGuard / STUN :3478 UDP| P3478
+
+    %% Roteamento Interno
+    P443 --> Caddy
+    P80 --> Caddy
+    P3478 --> Headscale
+
+    %% Roteamento do Caddy por Domínio e Rota
+    Caddy -->|douglaspaz.site /| DirFront
+    Caddy -->|douglaspaz.site /api*| API
+    Caddy -->|vpn.douglaspaz.site :443| Headscale
+
+    %% Comunicação Interna da API
+    API -->|TCP 5432| DB
+    API -->|HTTP 8080 (REST Interno)| Headscale
+
+    %% Persistência
+    DB -.-> VolDB
+    Headscale -.-> VolHS
+    Caddy -.-> VolCaddy
+    Caddy -.-> DirFront
 ```
 
-### Componentes em Containers:
+---
 
-| Container | Imagem | Função |
-| :--- | :--- | :--- |
-| **`cloud_prod_caddy`** | `caddy:2-alpine` | Proxy reverso, terminação TLS com Let's Encrypt automático (portas 80 e 443), entrega do Frontend SPA e roteamento para a API e o Headscale. |
-| **`cloud_prod_api`** | `cloud_control_api` | Backend FastAPI, autenticação JWT, WebSocket para agentes, orquestração de conexões e execução automática de migrações (`alembic upgrade head`). |
-| **`cloud_prod_headscale`** | `headscale/headscale:latest` | Servidor de controle Tailscale/WireGuard auto-hospedado com servidor STUN (`UDP 3478`) e DERP relay integrados. |
-| **`cloud_prod_db`** | `postgres:16-alpine` | Banco de dados relacional com volume Docker persistente (`prod_pg_data`). |
+## 1.2 O que Roda em Containers Docker?
+
+Na VPS, **100% dos serviços de aplicação rodam isolados em containers**. Nada de instalar PostgreSQL ou Caddy nativos via `apt` no sistema operacional base. Isso garante que a VPS permaneça limpa, sem conflitos de dependências e com backup e restauração triviais.
+
+A stack é orquestrada pelo [`docker-compose.prod.yml`](file:///home/douglas/Documents/project_tcc/cloud_control_api/docker-compose.prod.yml):
+
+### 1. `cloud_prod_caddy` (Proxy Reverso e Gerenciador SSL)
+* **Imagem:** `caddy:2-alpine`
+* **Função:** É o único container que recebe tráfego web direto da internet (portas 80 e 443).
+* **SSL Automático:** O Caddy cuida sozinho da obtenção e renovação contínua de certificados TLS válidos junto à **Let's Encrypt** e **ZeroSSL**, tanto para `douglaspaz.site` quanto para `vpn.douglaspaz.site`.
+* **Roteamento Inteligente:**
+  * Se o acesso for na raiz de `douglaspaz.site/`, ele entrega os arquivos compilados do Frontend SPA montados do disco (`/srv/app/dist`).
+  * Se o caminho for `douglaspaz.site/api*`, ele repassa via HTTP interno para o container da API (`http://api:8000`).
+  * Se o domínio for `vpn.douglaspaz.site`, ele repassa para o Headscale (`http://headscale:8080`).
+
+### 2. `cloud_prod_api` (Backend FastAPI)
+* **Imagem:** Compilada a partir do [`Dockerfile`](file:///home/douglas/Documents/project_tcc/cloud_control_api/Dockerfile) do repositório.
+* **Função:** Concentra toda a inteligência do sistema:
+  * Autenticação de usuários administradores via JWT.
+  * Servidor WebSocket (`/api/ws/agent`) mantendo canal bidirecional persistente com o Proxmox VE.
+  * Validação de tokens de acesso gerados para clientes remotos.
+  * Integração com a API do Headscale para criar usuários de rede e pré-autorizar nós (*pre-auth keys*).
+  * **Auto-migração:** Ao iniciar, o entrypoint executa automaticamente `alembic upgrade head`, garantindo que o esquema do banco de dados esteja sempre sincronizado.
+
+### 3. `cloud_prod_headscale` (Servidor de Coordenação VPN)
+* **Imagem:** `headscale/headscale:latest`
+* **Função:** Implementação em Go de código aberto do plano de controle do Tailscale.
+* **Tarefas Principais:**
+  * Atribui endereços IP privados virtuais (da faixa `100.64.0.0/10`) para os containers LXC e para os clientes remotos.
+  * Distribui chaves públicas WireGuard entre os nós para que eles estabeleçam conexões seguras ponto a ponto (P2P).
+  * Provê o relay DERP interno na porta HTTPS para conectar nós que estejam atrás de firewalls e NATs estritos.
+
+### 4. `cloud_prod_db` (Banco de Dados Relacional)
+* **Imagem:** `postgres:16-alpine`
+* **Função:** Persiste os dados de toda a Cloud:
+  * Usuários da Cloud e credenciais com hash seguro.
+  * Ambientes registrados (cada Proxmox VE associado).
+  * Containers publicados e seus respectivos status de sincronização.
+  * Tokens de acesso de clientes e histórico de conexões.
 
 ---
 
-## 2. 🌐 Configuração de Domínio e DNS
+## 1.3 Mapeamento de Portas e Segurança (O que fica Aberto e o que fica Fechado)
 
-Para produção com certificados SSL válidos e sem necessidade de importar CAs manuais, utilize um domínio próprio (exemplo: `douglaspaz.site`).
+Para manter a VPS extremamente segura, aplicamos o **Princípio do Menor Privilégio de Rede**:
 
-### 2.1 Registros DNS Necessários
+###  Portas Expostas Publicamente na VPS (Security Group / Firewall):
 
-No seu provedor de DNS (Cloudflare, Registro.br, Hostinger, Route53, etc.), crie **dois registros do tipo A** apontando para o IP público da VPS:
-
-| Tipo | Nome / Host | Conteúdo / Destino | Proxy Status (Cloudflare) | Finalidade |
-| :---: | :---: | :---: | :---: | :--- |
-| **A** | `@` (ou `douglaspaz.site`) | `IP_PUBLICO_DA_VPS` | **DNS Only (Nuvem Cinza)** | Painel Web e API REST/WebSocket |
-| **A** | `vpn` (ou `vpn.douglaspaz.site`) | `IP_PUBLICO_DA_VPS` | **DNS Only (Nuvem Cinza)** | Servidor de Controle Headscale e DERP |
-
-> [!IMPORTANT]
-> Se utilizar **Cloudflare**, desative obrigatoriamente a opção de Proxy (*Nuvem Laranja*) em ambos os registros. O proxy HTTP do Cloudflare bloqueia pacotes UDP STUN (porta 3478) e interfere no handshake WebSocket de longa duração e na validação ACME do Caddy.
-
----
-
-## 3. 🛡️ Firewall e Regras de Segurança (Security Group)
-
-No painel da sua VPS (ou no `ufw`), libere rigorosamente as seguintes portas:
-
-| Protocolo | Porta | Direção | Finalidade |
+| Protocolo | Porta | Serviço | Motivo da Exposição |
 | :---: | :---: | :---: | :--- |
-| **TCP** | `22` | Entrada | Acesso administrativo via SSH |
-| **TCP** | `80` | Entrada | Validação de domínio ACME HTTP-01 da Let's Encrypt e redirecionamento HTTPS |
-| **TCP** | `443` | Entrada | Tráfego HTTPS oficial: Painel Frontend, API Backend e Headscale VPN |
-| **UDP** | `3478` | Entrada | **STUN Headscale** (essencial para perfuração de NAT e conexão P2P direta entre cliente e container) |
-| **TODOS** | * | Saída | Permitir downloads de pacotes, atualizações e comunicação externa |
+| **TCP** | `22` | **SSH** | Administração remota do servidor Linux pelo terminal. |
+| **TCP** | `80` | **HTTP (Caddy)** | Validação de domínio ACME HTTP-01 pela Let's Encrypt e redirecionamento obrigatório para HTTPS. |
+| **TCP** | `443` | **HTTPS (Caddy)** | Canal unificado e criptografado para o Frontend, API REST, WebSocket do Proxmox e tráfego VPN do Headscale. |
+| **UDP** | `3478` | **STUN (Headscale)** | **Crucial:** Protocolo STUN para perfuração de NAT (NAT Traversal). Sem essa porta UDP aberta, os clientes e containers não conseguem negociar conexão P2P direta. |
 
-> [!NOTE]
-> Não é necessário abrir a porta `8000` (FastAPI), `5432` (PostgreSQL) nem `8080` (Headscale interno) para a internet. Essas portas comunicam-se exclusivamente dentro da rede interna Docker (`cloud_prod_net`), protegidas pelo Caddy.
+### 🔒 Portas Fechadas para a Internet (Acessíveis APENAS dentro da rede Docker):
+
+| Porta | Serviço | Por que NÃO abrir para o mundo? |
+| :---: | :---: | :--- |
+| `5432` (TCP) | **PostgreSQL** | Nunca deve ser exposto à internet para evitar ataques de força bruta e injeção direta. Apenas a API fala com ele pelo hostname interno `db:5432`. |
+| `8000` (TCP) | **FastAPI** | O backend não precisa ser público diretamente. O Caddy filtra o tráfego, aplica terminação SSL e faz o proxy seguro para `api:8000`. |
+| `8080` (TCP) | **Headscale HTTP** | O Headscale internamente roda HTTP puro sem criptografia; o Caddy assume a ponta HTTPS em `vpn.douglaspaz.site` e repassa para `headscale:8080`. |
 
 ---
 
-## 4. ⚡ Instalação em Comando Único (Setup 100% Automatizado)
+## 1.4 Estratégia de Domínios e Subdomínios
 
-> [!TIP]
-> **Você NÃO precisa criar nem editar o arquivo `.env` manualmente!**
-> Criamos o script [`scripts/setup_vps_production.sh`](file:///home/douglas/Documents/project_tcc/cloud_control_api/scripts/setup_vps_production.sh) para fazer absolutamente **tudo do início ao fim**:
-> 1. Detecta e instala Docker e Docker Compose automaticamente (se a VPS for virgem).
-> 2. Configura as regras do firewall (UFW).
-> 3. Gera senhas aleatórias seguras para o PostgreSQL e a chave JWT, criando o `.env` sozinho.
-> 4. Inicia o banco de dados e o Headscale.
-> 5. Gera a chave de API administrativa do Headscale e a injeta no `.env`.
-> 6. Constrói a API FastAPI, executa as migrações do Alembic e sobe o Caddy com emissão de SSL oficial da Let's Encrypt.
-> 7. Valida a saúde dos endpoints e exibe o status final.
+Adotamos a divisão em dois subdomínios para manter a separação de responsabilidades limpa e padronizada:
 
-### Como Executar em uma VPS Limpa:
+| Domínio / Subdomínio | Destino Interno | Para quem serve |
+| :--- | :--- | :--- |
+| **`douglaspaz.site`** | Frontend (`/srv/app/dist`) + API (`api:8000`) | Acessado por administradores no navegador, pelo Agente do Proxmox e pelos aplicativos de conexão de clientes. |
+| **`vpn.douglaspaz.site`** | Headscale (`headscale:8080`) | Utilizado exclusivamente pelos daemons Tailscale (dentro dos containers LXC e no cliente desktop) como `login-server`. |
 
-Basta clonar o repositório e rodar o script passando o seu domínio:
+---
+
+## 1.5 Onde Ficam Guardados os Dados? (Volumes Persistentes)
+
+Se os containers forem destruídos ou recriados para atualização, **nenhum dado é perdido**, graças aos volumes Docker e diretórios mapeados no host:
+
+1. **`prod_pg_data`** (Volume Docker): Guarda todas as tabelas, registros e bancos de dados do PostgreSQL em `/var/lib/postgresql/data`.
+2. **`prod_headscale_data`** (Volume Docker): Guarda o banco SQLite interno e chaves privadas do Headscale em `/var/lib/headscale`.
+3. **`prod_caddy_data`** (Volume Docker): Guarda as chaves privadas e certificados SSL emitidos pela Let's Encrypt em `/data`.
+4. **`/var/www/cloud-control-app`** (Diretório no Host): Guarda os arquivos estáticos gerados pelo Vite (`index.html`, arquivos `.js` e `.css`).
+
+---
+
+# PARTE 2: Tutorial Prático Passo a Passo (Do Zero à Produção)
+
+Siga este roteiro detalhado para subir uma VPS do absoluto zero em qualquer nuvem (Hostinger, DigitalOcean, Hetzner, AWS, Oracle Cloud, etc.).
+
+---
+
+## Passo 0: Configurar o DNS no seu Provedor de Domínio
+
+Antes de tocar na VPS, acesse o painel onde você gerencia o seu domínio (ex: Cloudflare, Registro.br, etc.) e configure:
+
+1. Adicione um **Registro A**:
+   - **Nome:** `@` (ou o seu domínio raiz: `douglaspaz.site`)
+   - **IP:** `IP_PUBLICO_DA_SUA_VPS`
+   - **Proxy (se for Cloudflare):** **DNS Only (Nuvem Cinza)**
+2. Adicione um segundo **Registro A**:
+   - **Nome:** `vpn` (resultando em `vpn.douglaspaz.site`)
+   - **IP:** `IP_PUBLICO_DA_SUA_VPS`
+   - **Proxy (se for Cloudflare):** **DNS Only (Nuvem Cinza)**
+
+> [!WARNING]
+> No Cloudflare, **NUNCA** deixe a Nuvem Laranja ativada. O proxy do Cloudflare interfere no tráfego UDP STUN do Headscale e bloqueia conexões de longa duração.
+
+---
+
+## Passo 1: Liberar as Portas no Firewall da Nuvem (Security Group)
+
+No painel web do seu provedor de VPS, localize a seção de **Firewall / Redes / Security Group** da instância e autorize as entradas:
+- **TCP 22** (SSH)
+- **TCP 80** (HTTP)
+- **TCP 443** (HTTPS)
+- **UDP 3478** (STUN Headscale)
+
+---
+
+## Passo 2: Conectar na VPS via SSH
+
+Abra o terminal do seu computador e acesse a máquina remota:
+```bash
+ssh debian@IP_PUBLICO_DA_VPS
+```
+*(Caso seu usuário seja `ubuntu` ou `root`, ajuste o comando adequadamente).*
+
+---
+
+## Passo 3: Escolher o Método de Instalação
+
+Você pode escolher entre a **Instalação Automática (Recomendada - 2 Minutos)** ou a **Instalação Manual Passo a Passo**.
+
+###  Opção A: Instalação Automática com Script Turnkey (Recomendado)
+
+O script [`scripts/setup_vps_production.sh`](file:///home/douglas/Documents/project_tcc/cloud_control_api/scripts/setup_vps_production.sh) instala o Docker, configura as senhas, gera a API Key e sobe todos os containers sem você precisar editar nada na mão.
+
+Basta rodar no terminal da VPS:
 
 ```bash
 # 1. Clonar o projeto
 git clone https://github.com/Douglasgls/cloud_control_api.git
 cd cloud_control_api
 
-# 2. Executar o instalador automático
+# 2. Executar o instalador passando seu domínio
 chmod +x scripts/setup_vps_production.sh
 ./scripts/setup_vps_production.sh douglaspaz.site
 ```
 
-Em menos de **2 minutos**, sua VPS estará 100% operacional com todos os 4 containers ativos, certificados SSL válidos e pronta para receber o Agent do Proxmox e os Clientes!
+Aguarde cerca de 90 segundos. Ao final, o script imprimirá o sumário com todos os containers saudáveis e os certificados SSL emitidos!
 
 ---
 
-## 5. 🛠️ O que Acontece por Baixo dos Panos (Referência Manual)
+### 🛠️ Opção B: Instalação Manual Passo a Passo (Para Fins Didáticos)
 
-Para fins de estudo ou caso prefira executar cada etapa manualmente:
+Se você preferir executar cada comando individualmente para entender o que está acontecendo:
 
-### 5.1 O Docker Compose Unificado (`docker-compose.prod.yml`)
-Todos os serviços da Cloud rodam gerenciados por um único arquivo [`docker-compose.prod.yml`](file:///home/douglas/Documents/project_tcc/cloud_control_api/docker-compose.prod.yml):
-- **`db`**: PostgreSQL 16 Alpine com volume persistente `prod_pg_data`.
-- **`headscale`**: Servidor de VPN com porta UDP 3478 exposta.
-- **`api`**: Backend FastAPI com migrações Alembic no startup.
-- **`caddy`**: Proxy reverso com SSL Let's Encrypt nas portas 80 e 443.
-
-### 5.2 Estrutura do Arquivo `.env` Gerado Automaticamente
-O script gera o arquivo `.env` com a seguinte estrutura:
-
+#### 3.1 Instalar o Docker e Docker Compose no Debian/Ubuntu:
 ```bash
-cat << 'EOF' > .env
-# ==============================================================================
-# Configurações de Produção - Cloud Control API
-# ==============================================================================
+sudo apt-get update && sudo apt-get install -y ca-certificates curl gnupg git openssl
+
+sudo install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+sudo chmod a+r /etc/apt/keyrings/docker.gpg
+
+echo \
+  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian \
+  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker $USER
+```
+*(Faça logout e login novamente no SSH para recarregar o grupo docker).*
+
+#### 3.2 Clonar o Projeto e Gerar o `.env`:
+```bash
+git clone https://github.com/Douglasgls/cloud_control_api.git
+cd cloud_control_api
+
+# Gerar senhas seguras
+PG_PASS=$(openssl rand -hex 16)
+JWT_SECRET=$(openssl rand -hex 32)
+
+cat <<EOF > .env
 ENVIRONMENT=production
 DOMAIN=douglaspaz.site
 
-# Banco de Dados PostgreSQL
 POSTGRES_USER=admin
-POSTGRES_PASSWORD=GereUmaSenhaSeguraAqui123!
+POSTGRES_PASSWORD=$PG_PASS
 POSTGRES_DB=cloud_control_api
 
-# Segurança JWT
-JWT_SECRET_KEY=93ebbb7845f7ca10a6afd23a361280148fc5ffe4b99c8b3489ace10ab8c685dc2d09643c702fa4c1ffa584286d2cc8557e72aacb89893570232906e475005a94
+JWT_SECRET_KEY=$JWT_SECRET
 JWT_ALGORITHM=HS256
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440
 
-# Diretório dos arquivos estáticos compilados do Frontend
 FRONTEND_DIST_PATH=/var/www/cloud-control-app
 
-# Headscale
 HEADSCALE_URL=http://headscale:8080
 HEADSCALE_PUBLIC_URL=https://vpn.douglaspaz.site
 HEADSCALE_API_KEY=
@@ -144,171 +282,113 @@ HEADSCALE_TIMEOUT=10
 EOF
 ```
 
-### 5.3 Preparação do Frontend Estático
-Copie o build compilado da SPA para `/var/www/cloud-control-app`:
+#### 3.3 Atualizar o domínio no arquivo de configuração do Headscale:
 ```bash
-sudo mkdir -p /var/www/cloud-control-app
-# Se estiver compilando localmente:
-# rsync -avz ./dist/ debian@IP_DA_VPS:/var/www/cloud-control-app/
+sed -i "s|server_url: https://.*|server_url: https://vpn.douglaspaz.site|g" docker/headscale/config.prod.yaml
 ```
 
-### 5.4 Inicialização dos Serviços Base
-Inicie o banco de dados e o Headscale:
+#### 3.4 Iniciar o Banco de Dados e o Headscale:
 ```bash
 docker compose -f docker-compose.prod.yml up -d db headscale
 ```
 
-### 5.5 Geração da Chave Administrativa da API Headscale
-Gere uma API Key com validade de 365 dias para que a API consiga provisionar usuários e pre-auth keys:
+#### 3.5 Gerar a Chave Administrativa da API Headscale:
+Aguarde 5 segundos para o container subir e execute:
 ```bash
-HEADSCALE_KEY=$(docker exec cloud_prod_headscale headscale apikeys create --expiration 365d)
-echo "API Key gerada: $HEADSCALE_KEY"
-
-# Atualizar automaticamente no .env
-sed -i "s/^HEADSCALE_API_KEY=.*/HEADSCALE_API_KEY=$HEADSCALE_KEY/" .env
+API_KEY=$(docker exec cloud_prod_headscale headscale apikeys create --expiration 365d | tail -n 1 | tr -d '\r')
+sed -i "s|^HEADSCALE_API_KEY=.*|HEADSCALE_API_KEY=$API_KEY|g" .env
+echo "Chave Headscale gerada e salva: $API_KEY"
 ```
 
-### 5.6 Subida Completa da Stack e Migrações
-Inicie todos os containers (incluindo o Caddy e a API):
+#### 3.6 Preparar a pasta do Frontend:
 ```bash
-docker compose -f docker-compose.prod.yml up -d --build
+sudo mkdir -p /var/www/cloud-control-app
+# Copie os arquivos da build dist/ para /var/www/cloud-control-app/
 ```
 
-O container `cloud_prod_api` executará automaticamente as migrações do banco com o Alembic na inicialização:
+#### 3.7 Subir a API FastAPI e o Caddy:
 ```bash
-docker logs --tail 30 cloud_prod_api
-```
-
-Verifique se todos os containers estão saudáveis:
-```bash
-docker compose -f docker-compose.prod.yml ps
+docker compose -f docker-compose.prod.yml up -d --build api caddy
 ```
 
 ---
 
-## 6. 🌐 Verificação dos Certificados e Endpoints Públicos
+## Passo 4: Validar os Endpoints Públicos
 
-Teste os endpoints diretamente pela internet para confirmar a emissão de SSL pela Let's Encrypt:
+No terminal do seu computador (fora da VPS), teste se o SSL e os serviços estão respondendo:
 
-1. **Frontend**: `curl -sI https://douglaspaz.site` ➔ `HTTP/2 200`
-2. **API Health**: `curl -s https://douglaspaz.site/api/health` ➔ `{"status":"ok",...}`
-3. **Headscale Health**: `curl -s https://vpn.douglaspaz.site/health` ➔ `{"status":"pass"}`
-4. **DERP Relay**: `curl -sI https://vpn.douglaspaz.site/derp` ➔ `HTTP/2 426 Upgrade Required` (Comportamento esperado do protocolo DERP)
+```bash
+# 1. Testar o Frontend
+curl -sI https://douglaspaz.site | grep -i "HTTP/"
+# Resposta esperada: HTTP/2 200
+
+# 2. Testar o Healthcheck da API
+curl -s https://douglaspaz.site/api/health
+# Resposta esperada: {"status":"ok","message":"Deploy automático testado com sucesso!"}
+
+# 3. Testar o Health do Headscale
+curl -s https://vpn.douglaspaz.site/health
+# Resposta esperada: {"status":"pass"}
+
+# 4. Testar o Relay DERP
+curl -sI https://vpn.douglaspaz.site/derp | grep -i "HTTP/"
+# Resposta esperada: HTTP/2 426 Upgrade Required (Indica que o protocolo DERP está pronto)
+```
 
 ---
 
-## 7. 🖥️ Configuração do Servidor Proxmox VE (Agent)
+## Passo 5: Conectar o Proxmox VE (Agente Local)
 
-No Proxmox físico ou virtualizado (`192.168.0.175`):
+Com a VPS ativa, conecte o seu servidor Proxmox à Cloud:
 
-### 7.1 Prevenção de Clock Skew (Dessincronização de Relógio)
-Em servidores Proxmox que sofrem suspensão, hibernação ou restauração de snapshot, o relógio do hardware pode atrasar, quebrando as validações TLS (`certificate is not yet valid`).
-
-Instale e configure o `chrony` no host Proxmox:
-```bash
-apt-get install -y chrony
-cat << 'EOF' > /etc/chrony/chrony.conf
-pool a.st1.ntp.br iburst
-pool b.st1.ntp.br iburst
-pool pool.ntp.org iburst
-makestep 1 -1
-rtcsync
-EOF
-systemctl restart chrony
-chronyc makestep
-```
-
-### 7.2 Instalação / Atualização do Agent via `install-local.sh`
-O script `/root/install-local.sh` já suporta o apontamento para a nuvem pública e a seleção da branch `teste`:
-
-1. No `/root/install-local.sh`, garanta os seguintes cabeçalhos:
+1. **Ajuste de Relógio (Evitar SSL inválido no Proxmox):**
+   No Proxmox, instale o `chrony` para evitar que restaurações de snapshot atrasem o relógio:
+   ```bash
+   apt-get install -y chrony
+   systemctl restart chrony
+   chronyc makestep
+   ```
+2. **Atualizar o instalador do Agent:**
+   No arquivo `/root/install-local.sh` do Proxmox, configure:
    ```bash
    LOCAL_CLOUD_IP="douglaspaz.site"
    CLOUD_URL="https://douglaspaz.site/api"
    BACKEND_BRANCH="teste"
    FRONTEND_BRANCH="teste"
    ```
-2. Execute o instalador:
+3. Execute o instalador no Proxmox:
    ```bash
    bash /root/install-local.sh
    ```
-3. O script:
-   - Clona o `proxmox-manager-api` (branch `teste`).
-   - Compila o frontend do Proxmox Manager via Vite (branch `teste`).
-   - Configura o serviço systemd com dependência de `time-sync.target`.
-
-### 7.3 Vinculação do Agent com a Cloud
-1. Abra a Cloud em `https://douglaspaz.site` e crie o usuário administrador.
-2. Na aba **Ambientes**, crie um novo ambiente (ex: `PVE`) e copie o **Environment Token**.
-3. No painel do Proxmox (`http://192.168.0.175:8000`), cole o token na caixa de diálogo de pareamento.
-4. O Agent autenticará automaticamente contra `https://douglaspaz.site/api/agent/auth` e iniciará o WebSocket de controle.
+4. **Vincular na Cloud:**
+   - Acesse `https://douglaspaz.site` pelo navegador e crie sua conta de administrador.
+   - Crie um novo Ambiente (ex: `PVE-Casa`) e copie o **Environment Token**.
+   - No painel local do Proxmox (`http://IP_LOCAL_PROXMOX:8000`), cole o token para registrar. O status mudará imediatamente para **Conectado**!
 
 ---
 
-## 8. 🐳 Publicação de Containers e Conexão de Clientes
+## Passo 6: Conectar Clientes e Usar Containers
 
-### 8.1 Registro do Container na Malha VPN
-Ao publicar um container LXC no Proxmox (ou ao re-autenticar após reinstalação da VPS), execute no container para registrá-lo na nova malha:
-
-```bash
-# Executado no Proxmox para o container 100:
-pct exec 100 -- tailscale up \
-  --login-server=https://vpn.douglaspaz.site \
-  --authkey=<PREAUTH_KEY_DO_HEADSCALE> \
-  --reset \
-  --force-reauth \
-  --hostname=teste
-```
-
-Verifique se o nó ingressou online no Headscale:
-```bash
-# Na VPS:
-docker exec cloud_prod_headscale headscale nodes list
-```
-*(Ele aparecerá com um IP da rede `100.64.0.0/10`, exemplo: `100.64.0.2`)*.
-
-### 8.2 Conexão via Aplicativo Cliente (`cloud-client`)
-No notebook ou estação de trabalho do desenvolvedor:
-
-1. Inicie o executável `cloud-client`.
-2. Insira o token de conexão gerado para o container na Cloud.
-3. Configure o **Serviço Personalizado** desejado:
-   - Exemplo: Porta Remota `8080` (FileGator / Web) ➔ Porta Local `8090`.
-4. Clique em **Conectar**.
-5. Acesse no navegador local:
-   ```text
-   http://localhost:8090
+1. No painel da Cloud (`https://douglaspaz.site`), publique um container LXC (ex: `teste`) e gere um **Token de Acesso de Cliente**.
+2. No seu container LXC no Proxmox, ingresse na nova malha VPN:
+   ```bash
+   pct exec 100 -- tailscale up \
+     --login-server=https://vpn.douglaspaz.site \
+     --authkey=<PREAUTH_KEY> \
+     --reset \
+     --force-reauth \
+     --hostname=teste
    ```
-O tráfego trafega ponta a ponta criptografado via WireGuard diretamente para o container LXC, sem expor portas à internet!
+3. No aplicativo **`cloud-client`** do seu notebook:
+   - Cole o token de acesso e clique em **Conectar**.
+   - Adicione o serviço desejado (ex: Porta Remota `8080` ➔ Porta Local `8090`).
+   - Acesse no seu navegador local: `http://localhost:8090`. O serviço interno do container abrirá de forma transparente e criptografada!
 
 ---
 
-## 9. 🛠️ Solução de Problemas Comuns (Troubleshooting)
+## Passo 7: Como Fazer Atualizações de Código (Sem Derrubar a VPS)
 
-### Erro 1: `SSL: CERTIFICATE_VERIFY_FAILED: certificate is not yet valid`
-- **Causa**: O relógio do Proxmox ou do Container está no passado em relação à emissão do certificado da Let's Encrypt.
-- **Solução**:
-  ```bash
-  chronyc makestep
-  date
-  ```
-
-### Erro 2: `Connection reset by peer` ou Tela em Branco ao Acessar Porta Local
-- **Causa**: O container LXC ainda não ingressou no Headscale da nova VPS ou ingressou com outro IP, fazendo o cliente conectar no IP errado (ou em loopback local).
-- **Solução**:
-  1. Verifique `docker exec cloud_prod_headscale headscale nodes list` na VPS.
-  2. Confirme se tanto o `client` quanto o container têm IPs distintos (ex: `100.64.0.1` e `100.64.0.2`).
-  3. No app do cliente, clique em **Desconectar** e **Conectar** para recarregar o roteamento com o IP correto.
-
-### Erro 3: `Agent Desconectado / JWT Expirado` após desvínculo
-- **Causa**: O gerenciador de conexão interna do Agent foi interrompido pelo unlink.
-- **Solução**: O método `notify_registration` do `proxmox-manager-api` agora religa o serviço automaticamente com `await self.start()`. Se necessário, basta reiniciar com `systemctl restart agent-proxmox.service`.
-
----
-
-## 10. 🔄 Script Rápido de Atualização Contínua (Deploy de Código Novo)
-
-Quando houver novas alterações no repositório `cloud_control_api`:
+Sempre que você alterar o código do backend (`cloud_control_api`), basta rodar na VPS:
 
 ```bash
 cd /home/debian/cloud_control_api
@@ -316,8 +396,4 @@ git pull origin main
 docker compose -f docker-compose.prod.yml up -d --build api
 docker image prune -f
 ```
-
----
-
-Este guia garante uma instalação 100% autônoma, confiável, reproduzível e com padrões profissionais de segurança em qualquer provedor de VPS (DigitalOcean, Hetzner, AWS, Oracle Cloud, Hostinger, etc.).
-
+Isso reconstrói apenas o container da API e reaplica migrações do banco instantaneamente, sem reiniciar o banco de dados nem interromper o Headscale ou os certificados do Caddy!
