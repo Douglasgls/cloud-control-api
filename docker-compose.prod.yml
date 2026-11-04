@@ -62,6 +62,7 @@ services:
       HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-ChaveSecretaSuperSeguraParaJWT123456789}
       JWT_ALGORITHM: HS256
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
       ENVIRONMENT: production
     networks:
       - cloud_prod_net
