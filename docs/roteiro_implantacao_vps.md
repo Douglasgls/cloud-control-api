@@ -163,6 +163,10 @@ Como a VPS agora possui **certificados SSL públicos oficiais da Let's Encrypt**
    ```
 3. O cliente conectará ao Headscale, validará a rota DERP na porta 443 e abrirá os túneis locais (ex: `127.0.0.1:8091` para o FileGator).
 
+> [!TIP]
+> **Sincronização de Tempo no Proxmox:**  
+> Certifique-se de que o host do Proxmox esteja com o serviço `chrony` ativo e com a diretiva `makestep 1 -1` no `/etc/chrony/chrony.conf` (conforme detalhado no Guia Local). Na VPS de produção, os hipervisores já mantêm o relógio atômico exato via hardware, mas o Proxmox local necessita de NTP para nunca rejeitar handshakes SSL por desvio de fuso.
+
 ---
 
 ## 8. 🔄 Fase 7: Manutenção e Atualizações Futuras
@@ -174,3 +178,4 @@ Na VPS, basta rodar:
 ./scripts/deploy_vps.sh
 ```
 O script fará o `git pull`, reconstruirá o container da API, aplicará eventuais novas migrações do Alembic e manterá o banco e o Headscale rodando sem interrupções.
+

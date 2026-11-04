@@ -122,6 +122,42 @@ pct exec 100 -- update-ca-certificates
    ```
 4. O container ganha um IP virtual da malha (ex: `100.64.0.1`) e passa a figurar como **ONLINE** na Cloud.
 
+### 3.3 Sincronização Obrigatória de Relógio (NTP / Chrony) no Proxmox
+> [!IMPORTANT]
+> **Evitando o erro `certificate is not yet valid`:**  
+> Servidores físicos Proxmox com bateria de placa-mãe (CMOS/RTC) fraca ou sem sincronização NTP imediata podem inicializar com horas ou dias de atraso. Se o Proxmox estiver no passado relativo à Cloud, a validação SSL rejeitará o WebSocket com o erro:  
+> `WebSocket connection failed: [SSL: CERTIFICATE_VERIFY_FAILED] certificate is not yet valid (_ssl.c:1035)`.
+
+Para blindar o Proxmox permanentemente:
+1. **Instalar e configurar o Chrony com salto forçado (`makestep 1 -1`):**
+   ```bash
+   apt-get update && apt-get install -y chrony
+   ```
+   No `/etc/chrony/chrony.conf`, configure:
+   ```ini
+   pool a.st1.ntp.br iburst
+   pool b.st1.ntp.br iburst
+   pool 2.debian.pool.ntp.org iburst
+   makestep 1 -1
+   rtcsync
+   ```
+   > A diretiva `makestep 1 -1` instrui o sistema a forçar um salto imediato para a hora exata sempre que a diferença for maior que 1 segundo, sem esperar ajustes graduais.
+
+2. **Garantir que o Agente só inicie após o relógio sincronizar:**
+   Edite `/etc/systemd/system/agent-proxmox.service` e inclua `time-sync.target`:
+   ```ini
+   [Unit]
+   Description=Proxmox Manager Agent (Local Cloud Test)
+   After=network-online.target time-sync.target postgresql.service
+   Wants=network-online.target time-sync.target
+   ```
+3. **Aplicar e reiniciar:**
+   ```bash
+   systemctl daemon-reload
+   systemctl restart chrony
+   systemctl restart agent-proxmox.service
+   ```
+
 ---
 
 ## 4. Passo 3: Configurando e Conectando o Cliente (`cloud-cliente`)
@@ -221,6 +257,7 @@ No navegador (Firefox ou Chrome), acesse:
 | `dial unix .../tailscaled.sock: permission denied` | Arquivo `tailscaled.state` foi criado por execução anterior com `sudo`. | Executar `sudo chown -R $USER:$USER ~/.cloud-client` e rodar o cliente sem `sudo`. |
 | Conflito de PID 1540 com Tailscale do sistema | O serviço `tailscaled.service` do systemd estava rodando na máquina cliente. | `sudo systemctl stop tailscaled && sudo systemctl disable tailscaled`. |
 | Firefox pergunta se quer abrir com "System Handler" | Digitação sem protocolo (`teste.interno:8091`). O navegador interpreta como URI scheme. | Acessar explicitamente com **`http://`** (`http://teste.interno:8091`). |
+| `certificate is not yet valid (_ssl.c:1035)` | Relógio do Proxmox atrasado em relação à Cloud (CMOS descarregada ou falta de NTP). O SSL rejeita o certificado emitido "no futuro". | Configurar `chrony` com `makestep 1 -1`, sincronizar via `ntp.br` e adicionar `time-sync.target` no serviço do agente. |
 
 ---
 
