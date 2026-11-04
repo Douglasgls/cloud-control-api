@@ -70,48 +70,50 @@ No painel da sua VPS (ou no `ufw`), libere rigorosamente as seguintes portas:
 
 ---
 
-## 4. 📦 Preparação do Sistema Operacional na VPS
+## 4. ⚡ Instalação em Comando Único (Setup 100% Automatizado)
 
-Acesse a VPS via SSH:
+> [!TIP]
+> **Você NÃO precisa criar nem editar o arquivo `.env` manualmente!**
+> Criamos o script [`scripts/setup_vps_production.sh`](file:///home/douglas/Documents/project_tcc/cloud_control_api/scripts/setup_vps_production.sh) para fazer absolutamente **tudo do início ao fim**:
+> 1. Detecta e instala Docker e Docker Compose automaticamente (se a VPS for virgem).
+> 2. Configura as regras do firewall (UFW).
+> 3. Gera senhas aleatórias seguras para o PostgreSQL e a chave JWT, criando o `.env` sozinho.
+> 4. Inicia o banco de dados e o Headscale.
+> 5. Gera a chave de API administrativa do Headscale e a injeta no `.env`.
+> 6. Constrói a API FastAPI, executa as migrações do Alembic e sobe o Caddy com emissão de SSL oficial da Let's Encrypt.
+> 7. Valida a saúde dos endpoints e exibe o status final.
+
+### Como Executar em uma VPS Limpa:
+
+Basta clonar o repositório e rodar o script passando o seu domínio:
+
 ```bash
-ssh debian@IP_DA_VPS
+# 1. Clonar o projeto
+git clone https://github.com/Douglasgls/cloud_control_api.git
+cd cloud_control_api
+
+# 2. Executar o instalador automático
+chmod +x scripts/setup_vps_production.sh
+./scripts/setup_vps_production.sh douglaspaz.site
 ```
 
-### 4.1 Instalação do Docker e Docker Compose
-```bash
-sudo apt-get update && sudo apt-get install -y ca-certificates curl gnupg git
-
-# Adicionar repositório oficial do Docker
-sudo install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://download.docker.com/linux/debian/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-sudo chmod a+r /etc/apt/keyrings/docker.gpg
-
-echo \
-  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian \
-  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-
-sudo apt-get update
-sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-
-# Permitir executar docker sem sudo
-sudo usermod -aG docker $USER
-newgrp docker
-```
+Em menos de **2 minutos**, sua VPS estará 100% operacional com todos os 4 containers ativos, certificados SSL válidos e pronta para receber o Agent do Proxmox e os Clientes!
 
 ---
 
-## 5. 🚀 Instalação e Deploy da Stack
+## 5. 🛠️ O que Acontece por Baixo dos Panos (Referência Manual)
 
-### 5.1 Clonar o Repositório
-```bash
-cd ~
-git clone https://github.com/Douglasgls/cloud_control_api.git
-cd cloud_control_api
-```
+Para fins de estudo ou caso prefira executar cada etapa manualmente:
 
-### 5.2 Configuração do Arquivo `.env` de Produção
-Crie o arquivo `.env` preenchendo as variáveis com credenciais seguras:
+### 5.1 O Docker Compose Unificado (`docker-compose.prod.yml`)
+Todos os serviços da Cloud rodam gerenciados por um único arquivo [`docker-compose.prod.yml`](file:///home/douglas/Documents/project_tcc/cloud_control_api/docker-compose.prod.yml):
+- **`db`**: PostgreSQL 16 Alpine com volume persistente `prod_pg_data`.
+- **`headscale`**: Servidor de VPN com porta UDP 3478 exposta.
+- **`api`**: Backend FastAPI com migrações Alembic no startup.
+- **`caddy`**: Proxy reverso com SSL Let's Encrypt nas portas 80 e 443.
+
+### 5.2 Estrutura do Arquivo `.env` Gerado Automaticamente
+O script gera o arquivo `.env` com a seguinte estrutura:
 
 ```bash
 cat << 'EOF' > .env
@@ -125,7 +127,6 @@ DOMAIN=douglaspaz.site
 POSTGRES_USER=admin
 POSTGRES_PASSWORD=GereUmaSenhaSeguraAqui123!
 POSTGRES_DB=cloud_control_api
-DATABASE_URL=postgresql://admin:GereUmaSenhaSeguraAqui123!@db:5432/cloud_control_api
 
 # Segurança JWT
 JWT_SECRET_KEY=93ebbb7845f7ca10a6afd23a361280148fc5ffe4b99c8b3489ace10ab8c685dc2d09643c702fa4c1ffa584286d2cc8557e72aacb89893570232906e475005a94
@@ -151,7 +152,7 @@ sudo mkdir -p /var/www/cloud-control-app
 # rsync -avz ./dist/ debian@IP_DA_VPS:/var/www/cloud-control-app/
 ```
 
-### 5.4 Inicialização Inicial dos Serviços Base
+### 5.4 Inicialização dos Serviços Base
 Inicie o banco de dados e o Headscale:
 ```bash
 docker compose -f docker-compose.prod.yml up -d db headscale
@@ -319,3 +320,4 @@ docker image prune -f
 ---
 
 Este guia garante uma instalação 100% autônoma, confiável, reproduzível e com padrões profissionais de segurança em qualquer provedor de VPS (DigitalOcean, Hetzner, AWS, Oracle Cloud, Hostinger, etc.).
+
