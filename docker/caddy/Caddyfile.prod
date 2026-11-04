@@ -1,23 +1,13 @@
 # Caddyfile de Produção (com Emissão Automática de Certificados Let's Encrypt / ZeroSSL)
-# Substitua {$DOMAIN:douglaspaz.site} pelo seu domínio real configurado no .env
 
+# 1. Portal Web (Frontend SPA) + API Backend FastAPI (Porta 443 HTTPS)
 {$DOMAIN:douglaspaz.site} {
-    # Caddy gerencia SSL automaticamente (HTTPS 443 com Let's Encrypt)
-
-    # 1. API Backend (FastAPI)
+    # Chamadas para a API FastAPI
     handle /api* {
         reverse_proxy api:8000
     }
 
-    # 2. DERP Relay e serviços de VPN do Headscale (na mesma porta 443)
-    handle /derp* {
-        reverse_proxy headscale:8080
-    }
-    handle /bootstrap-dns* {
-        reverse_proxy headscale:8080
-    }
-
-    # 3. Frontend SPA (Cloud Control App compilado em /srv/app/dist)
+    # Frontend SPA (Cloud Control App)
     handle {
         root * /srv/app/dist
         file_server
@@ -25,9 +15,7 @@
     }
 }
 
-# (Opcional) Subdomínio dedicado para o Headscale ou porta 8443
-# Caso prefira isolar a coordenação VPN em vpn.seudominio.com:
-# vpn.{$DOMAIN:douglaspaz.site} {
-#     reverse_proxy headscale:8080
-# }
-
+# 2. Servidor de Coordenação VPN Headscale & DERP Relay (Porta 443 HTTPS)
+vpn.{$DOMAIN:douglaspaz.site} {
+    reverse_proxy headscale:8080
+}

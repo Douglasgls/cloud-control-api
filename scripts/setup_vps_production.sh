@@ -53,7 +53,7 @@ else
 fi
 
 # 3. Atualizar o domínio no config do Headscale de produção
-sed -i "s|server_url: https://.*|server_url: https://$DOMAIN:8443|g" docker/headscale/config.prod.yaml
+sed -i "s|server_url: https://.*|server_url: https://vpn.$DOMAIN|g" docker/headscale/config.prod.yaml
 
 # 4. Garantir diretório do Frontend
 FRONT_DIR=$(grep "^FRONTEND_DIST_PATH=" .env | cut -d '=' -f2 | tr -d ' "' | tr -d '\r')
@@ -128,7 +128,7 @@ echo "=========================================================="
 echo "• Portal Web (Frontend): https://$DOMAIN"
 echo "• API REST da Cloud:     https://$DOMAIN/api"
 echo "• Healthcheck da API:    https://$DOMAIN/api/health"
-echo "• Headscale VPN Server:  https://$DOMAIN:8443"
+echo "• Headscale VPN Server:  https://vpn.$DOMAIN"
 echo "• STUN Relay (UDP):      $DOMAIN:3478"
 echo "=========================================================="
 echo "Status dos containers:"

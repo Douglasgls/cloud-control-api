@@ -1,6 +1,6 @@
 # Configuração do Headscale para Produção na VPS
-# O server_url usa o domínio público com HTTPS real
-server_url: https://douglaspaz.site:8443
+# Utiliza o subdomínio dedicado com HTTPS oficial da Let's Encrypt (porta 443 padrão)
+server_url: https://vpn.douglaspaz.site
 listen_addr: 0.0.0.0:8080
 metrics_listen_addr: 0.0.0.0:9090
 grpc_listen_addr: 0.0.0.0:50443
@@ -43,4 +43,3 @@ node:
 
 noise:
   private_key_path: /var/lib/headscale/noise_private.key
-

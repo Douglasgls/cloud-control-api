@@ -58,7 +58,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:-AltereEssaSenhaForte123!}@db:5432/${POSTGRES_DB:-cloud_control_api}
       DATABASE_ECHO: "false"
       HEADSCALE_URL: http://headscale:8080
-      HEADSCALE_PUBLIC_URL: https://${DOMAIN:-douglaspaz.site}:8443
+      HEADSCALE_PUBLIC_URL: https://vpn.${DOMAIN:-douglaspaz.site}
       HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-ChaveSecretaSuperSeguraParaJWT123456789}
       JWT_ALGORITHM: HS256
@@ -74,9 +74,8 @@ services:
     container_name: cloud_prod_caddy
     restart: always
     ports:
-      - "80:80"     # HTTP para redirecionamento e validação ACME
-      - "443:443"   # HTTPS oficial com SSL Let's Encrypt (Frontend + API + DERP)
-      - "8443:8443" # HTTPS para Headscale VPN
+      - "80:80"     # HTTP para redirecionamento e validação ACME Let's Encrypt
+      - "443:443"   # HTTPS oficial Let's Encrypt (douglaspaz.site e vpn.douglaspaz.site)
     volumes:
       - ./docker/caddy/Caddyfile.prod:/etc/caddy/Caddyfile:ro
       - ${FRONTEND_DIST_PATH:-/var/www/cloud-control-app}:/srv/app/dist:ro
