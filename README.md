@@ -31,8 +31,9 @@ cloud_control_api/
 │   ├── caddy/          # Caddyfiles para ambiente local e produção
 │   └── headscale/      # Configurações do Headscale (prefixos IP, portas e DERP)
 ├── docs/
+│   ├── guia_definitivo_vps.md     # 🏆 Guia Definitivo: Do zero ao deploy na VPS com domínio real
 │   ├── guia_ambiente_local.md     # Guia passo a passo para testes de bancada no PC
-│   └── guia_deploy_vps_producao.md # Guia de implantação em VPS com domínio e SSL
+│   └── guia_deploy_vps_producao.md # Guia de arquitetura e implantação em VPS
 ├── scripts/
 │   ├── setup_local_cloud.sh       # Inicialização automatizada da bancada local
 │   ├── setup_vps_production.sh    # Deploy automatizado na VPS com comando único
@@ -61,7 +62,7 @@ Para subir na VPS com domínio real (ex: `douglaspaz.site`) e emissão automáti
 ```bash
 ./scripts/setup_vps_production.sh douglaspaz.site
 ```
-> Consulte o [Guia de Deploy na VPS](docs/guia_deploy_vps_producao.md) para detalhes de DNS e firewall.
+> Consulte o [Guia Definitivo de Deploy na VPS](docs/guia_definitivo_vps.md) para o passo a passo completo, arquitetura, DNS, firewall e resolução de problemas.
 
 ### 3. Desenvolvimento Local (Direto na Máquina com uv)
 Se preferir rodar a API fora do Docker:
