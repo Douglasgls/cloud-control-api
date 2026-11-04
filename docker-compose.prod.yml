@@ -55,7 +55,7 @@ services:
       headscale:
         condition: service_started
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:-AltereEssaSenhaForte123!}@db:5432/${POSTGRES_DB:-cloud_control_api}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:-AltereEssaSenhaForte123!}@db:5432/${POSTGRES_DB:-cloud_control_api}
       DATABASE_ECHO: "false"
       HEADSCALE_URL: http://headscale:8080
       HEADSCALE_PUBLIC_URL: https://vpn.${DOMAIN:-douglaspaz.site}
