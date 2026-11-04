@@ -35,9 +35,9 @@ flowchart TD
 
 | Container | Imagem | Papel em Produção |
 | :--- | :--- | :--- |
-| **`cloud_prod_caddy`** | `caddy:2-alpine` | Proxy reverso, SSL Let's Encrypt automático, serve o Frontend e repassa `/api` e `/derp`. |
+| **`cloud_prod_caddy`** | `caddy:2-alpine` | Proxy reverso, SSL Let's Encrypt automático (portas 80 e 443), serve o Frontend em `douglaspaz.site` e o Headscale em `vpn.douglaspaz.site`. |
 | **`cloud_prod_api`** | `cloud_control_api` | Backend FastAPI, executa migrações do banco (`alembic upgrade head`) na inicialização. |
-| **`cloud_prod_headscale`** | `headscale/headscale:latest` | Servidor VPN WireGuard com STUN (UDP 3478) e relay DERP embutido. |
+| **`cloud_prod_headscale`** | `headscale/headscale:latest` | Servidor VPN WireGuard com STUN (`UDP 3478`) e relay DERP embutido. |
 | **`cloud_prod_db`** | `postgres:16-alpine` | Banco de dados PostgreSQL com volume de dados dedicado (`prod_pg_data`). |
 
 ---
@@ -53,12 +53,12 @@ Antes de subir os containers, no painel do seu domínio (Cloudflare, Hostinger, 
 > Se usar **Cloudflare**, desative a nuvem laranja (Proxy) para o tráfego do Headscale/VPN ou configure como *DNS Only*, pois o Cloudflare gratuito não faz proxy de tráfego UDP (porta 3478) nem de portas não-padrão como 8443.
 
 ### 3.2 Portas Liberadas no Firewall da VPS
-Certifique-se de que o firewall da VPS (ex: `ufw` ou painel do provedor) permita:
+Certifique-se de que o firewall da VPS (Security Group da nuvem) permita:
 ```bash
+sudo ufw allow 22/tcp    # Acesso SSH ao terminal
 sudo ufw allow 80/tcp    # Validação ACME da Let's Encrypt e redirecionamento HTTP->HTTPS
-sudo ufw allow 443/tcp   # HTTPS Oficial (Frontend, API e DERP)
-sudo ufw allow 8443/tcp  # Headscale VPN Control Server
-sudo ufw allow 3478/udp  # Headscale STUN (perfuração de NAT do Tailscale)
+sudo ufw allow 443/tcp   # HTTPS Oficial (Frontend, API e Headscale VPN)
+sudo ufw allow 3478/udp  # Headscale STUN (perfuração de NAT do Tailscale - OBRIGATÓRIO)
 ```
 
 ---
@@ -137,7 +137,7 @@ Na VPS de produção, **não há necessidade de instalar certificados**:
    * A Cloud ordena o Proxmox a executar o comando de conexão.
    * O container LXC roda internamente:
      ```bash
-     tailscale up --login-server https://douglaspaz.site:8443 --authkey <PREAUTH_KEY> --hostname teste
+     tailscale up --login-server https://vpn.douglaspaz.site --authkey <PREAUTH_KEY> --hostname teste
      ```
    * O LXC valida o certificado público da Let's Encrypt instantaneamente e entra na malha VPN (`100.64.0.1`) sem intervenção manual!
 
