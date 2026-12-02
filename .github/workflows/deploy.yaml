@@ -51,43 +51,104 @@ jobs:
     env:
       SSH_HOST: ${{ secrets.SSH_HOST }}
       SSH_USER: ${{ secrets.SSH_USER }}
-      DEPLOY_PATH: ${{ vars.VPS_DEPLOY_PATH || '~/cloud_control_api' }}
+      VPS_DEPLOY_PATH: ${{ vars.VPS_DEPLOY_PATH }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate deploy path
+        run: |
+          DEPLOY_PATH="${VPS_DEPLOY_PATH:-/home/${SSH_USER}/cloud_control_api}"
+          if [[ ! "$DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ "$DEPLOY_PATH" == *".."* ]] || [[ "$DEPLOY_PATH" == "/" ]]; then
+            echo "Erro: VPS_DEPLOY_PATH inválido ('$DEPLOY_PATH'). Use um caminho POSIX absoluto seguro."
+            exit 1
+          fi
+          echo "DEPLOY_PATH=$DEPLOY_PATH" >> "$GITHUB_ENV"
+
       - name: Configure SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
+          umask 077
           install -m 700 -d ~/.ssh
+          rm -f ~/.ssh/deploy_key ~/.ssh/known_hosts
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          if [ -n "$SSH_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            chmod 644 ~/.ssh/known_hosts
+          else
+            echo "::warning::Secret SSH_KNOWN_HOSTS não configurado; usando ssh-keyscan como fallback. Configure SSH_KNOWN_HOSTS para validação estrita contra MITM."
+            ssh-keyscan -H "$SSH_HOST" > ~/.ssh/known_hosts 2>/dev/null
+            chmod 644 ~/.ssh/known_hosts
+          fi
+
+      - name: Snapshot previous release on VPS
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            "${SSH_USER}@${SSH_HOST}" bash -s -- "$DEPLOY_PATH" << 'EOF'
+          set -euo pipefail
+          DEPLOY_PATH="$1"
+          BACKUP_PATH="${DEPLOY_PATH}.prev"
+
+          mkdir -p -- "$DEPLOY_PATH"
+          rm -rf -- "$BACKUP_PATH"
+          cp -a -- "$DEPLOY_PATH" "$BACKUP_PATH"
+
+          if docker image inspect cloud_control_api-api:latest >/dev/null 2>&1; then
+            docker tag cloud_control_api-api:latest cloud_control_api-api:rollback
+          fi
+          EOF
 
       - name: Sync project files to VPS
         run: |
-          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 \
-            "${SSH_USER}@${SSH_HOST}" "mkdir -p ${DEPLOY_PATH}"
-
           rsync -az --delete \
             --exclude='.git' \
             --exclude='.env' \
+            --exclude='.env.*' \
             --exclude='.venv' \
             --exclude='__pycache__' \
             --exclude='.pytest_cache' \
             --exclude='*.db' \
-            -e "ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15" \
+            --exclude='logs/' \
+            --exclude='tmp/' \
+            --exclude='data/' \
+            --exclude='backups/' \
+            -e "ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15" \
             ./ "${SSH_USER}@${SSH_HOST}:${DEPLOY_PATH}/"
 
       - name: Build, restart containers and validate health on VPS
         run: |
-          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 \
-            "${SSH_USER}@${SSH_HOST}" "DEPLOY_PATH=${DEPLOY_PATH} bash -s" << 'EOF'
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            "${SSH_USER}@${SSH_HOST}" bash -s -- "$DEPLOY_PATH" << 'EOF'
           set -euo pipefail
 
-          eval cd "$DEPLOY_PATH"
+          DEPLOY_PATH="$1"
+          BACKUP_PATH="${DEPLOY_PATH}.prev"
+          DEPLOY_OK=false
+
+          cleanup() {
+            local exit_code=$?
+            if [ "$DEPLOY_OK" != "true" ] && [ -d "$BACKUP_PATH" ]; then
+              echo "==> Deploy falhou (código ${exit_code}). Iniciando rollback para a versão anterior..."
+              rsync -a --delete --exclude='.env' --exclude='.env.*' "${BACKUP_PATH}/" "${DEPLOY_PATH}/" || true
+              if docker image inspect cloud_control_api-api:rollback >/dev/null 2>&1; then
+                docker tag cloud_control_api-api:rollback cloud_control_api-api:latest || true
+              fi
+              cd -- "$DEPLOY_PATH" && docker compose -f docker-compose.prod.yml up -d --no-build || true
+              echo "==> Rollback concluído."
+            fi
+
+            rm -rf -- "$BACKUP_PATH" || true
+            docker image prune -f >/dev/null 2>&1 || true
+            exit "$exit_code"
+          }
+          trap cleanup EXIT
+
+          cd -- "$DEPLOY_PATH"
           echo "==> Diretório de deploy: $(pwd)"
 
           if [ ! -f .env ]; then
@@ -98,16 +159,20 @@ jobs:
           DOMAIN=$(grep -E '^DOMAIN=' .env | head -n 1 | cut -d '=' -f2- | tr -d ' "\r' || true)
           DOMAIN="${DOMAIN:-douglaspaz.site}"
 
+          echo "==> Limpando imagens Docker obsoletas antes do build..."
+          docker image prune -f >/dev/null 2>&1 || true
+
           echo "==> Atualizando stack Docker Compose (docker-compose.prod.yml)..."
           docker compose -f docker-compose.prod.yml up -d --build
 
-          echo "==> Validando saúde da API e do Headscale via Caddy (${DOMAIN})..."
+          echo "==> Validando saúde da API e do Headscale via Caddy (${DOMAIN}, timeout total 60s)..."
           API_STATUS="000"
           HEADSCALE_STATUS="000"
+          DEADLINE=$((SECONDS + 60))
 
-          for i in $(seq 1 30); do
-            API_STATUS=$(curl -sS --max-time 5 --resolve "${DOMAIN}:443:127.0.0.1" -o /dev/null -w "%{http_code}" "https://${DOMAIN}/api/health" 2>/dev/null || echo "000")
-            HEADSCALE_STATUS=$(curl -sS --max-time 5 --resolve "vpn.${DOMAIN}:443:127.0.0.1" -o /dev/null -w "%{http_code}" "https://vpn.${DOMAIN}/health" 2>/dev/null || echo "000")
+          while [ "$SECONDS" -lt "$DEADLINE" ]; do
+            API_STATUS=$(curl -sS --max-time 3 --resolve "${DOMAIN}:443:127.0.0.1" -o /dev/null -w "%{http_code}" "https://${DOMAIN}/api/health" 2>/dev/null || echo "000")
+            HEADSCALE_STATUS=$(curl -sS --max-time 3 --resolve "vpn.${DOMAIN}:443:127.0.0.1" -o /dev/null -w "%{http_code}" "https://vpn.${DOMAIN}/health" 2>/dev/null || echo "000")
 
             if [ "$API_STATUS" = "200" ] && [ "$HEADSCALE_STATUS" = "200" ]; then
               break
@@ -116,7 +181,7 @@ jobs:
           done
 
           if [ "$API_STATUS" != "200" ] || [ "$HEADSCALE_STATUS" != "200" ]; then
-            echo "Erro: falha na validação de saúde pós-deploy!"
+            echo "Erro: falha na validação de saúde pós-deploy dentro do prazo de 60s!"
             echo "• API (https://${DOMAIN}/api/health): HTTP ${API_STATUS}"
             echo "• Headscale (https://vpn.${DOMAIN}/health): HTTP ${HEADSCALE_STATUS}"
             docker compose -f docker-compose.prod.yml ps
@@ -124,13 +189,11 @@ jobs:
             exit 1
           fi
 
-          echo "==> Limpando imagens Docker obsoletas (dangling)..."
-          docker image prune -f
-
+          DEPLOY_OK=true
           echo "==> Deploy concluído com sucesso! (API: HTTP ${API_STATUS}, Headscale: HTTP ${HEADSCALE_STATUS})"
           docker compose -f docker-compose.prod.yml ps
           EOF
 
-      - name: Clean up SSH key
+      - name: Clean up SSH files
         if: always()
-        run: rm -f ~/.ssh/deploy_key
+        run: rm -f ~/.ssh/deploy_key ~/.ssh/known_hosts
