@@ -1,107 +1,182 @@
 # Cloud Control API
 
-O **Cloud Control API** é o backend central da plataforma de conectividade sob demanda para infraestruturas Proxmox VE e containers LXC/Docker. Ele atua como orquestrador entre os clientes de acesso remoto (`cloud-cliente`), os agentes locais do Proxmox (`proxmox-manager-api`) e a malha de rede segura gerenciada pelo **Headscale** (Tailscale/WireGuard).
+Backend central da plataforma **Cloud Control**, responsável por orquestrar conectividade segura sob demanda entre clientes remotos, ambientes Proxmox VE (containers LXC/Docker) e uma malha VPN privada baseada em **Headscale (Tailscale/WireGuard)**.
+
+A API concentra o **plano de controle** (autenticação, gestão de ambientes, autorização por tokens, sincronização em tempo real com agentes e provisionamento de nós no Headscale), enquanto o **plano de dados** opera preferencialmente em **P2P direto via WireGuard** entre cliente e ambiente de destino, utilizando o relay DERP apenas como canal de sinalização e fallback para redes restritivas.
 
 ---
 
-##  Tecnologias
+## Visão Geral da Arquitetura
 
-- **Linguagem & Runtime:** Python 3.13 com gerenciamento de dependências ultrarrápido via [uv](https://github.com/astral-sh/uv).
-- **Framework Web:** [FastAPI](https://fastapi.tiangolo.com/) com rotas REST e WebSockets assíncronos.
-- **Banco de Dados & ORM:** PostgreSQL 16 com [SQLAlchemy 2.0 (Async)](https://docs.sqlalchemy.org/) e migrações automáticas via [Alembic](https://alembic.sqlalchemy.org/).
-- **Rede & VPN Mesh:** [Headscale](https://headscale.net/) integrado para coordenação WireGuard e relay DERP.
-- **Proxy Reverso & SSL:** [Caddy](https://caddyserver.com/) com emissão automática de certificados TLS (Let's Encrypt em produção e CA interna local).
-- **Containerização:** Docker e Docker Compose padronizados.
+```text
+                    +-------------------------------------------------------+
+                    |               VPS — Plano de Controle                 |
+                    |                                                       |
+  Portal Web /      |  +-----------+    +-----------------+    +---------+  |
+  Clientes /   HTTPS|  |  Caddy 2  |--->| Cloud Control   |--->|PostgreSQL  |
+  Agentes      443  |  | (TLS/SSL) |    | API (FastAPI)   |    |   16    |  |
+  ----------------->|  +-----+-----+    +--------+--------+    +---------+  |
+                    |        |                   | API interna              |
+                    |        | vpn.<domínio>     v                          |
+                    |        +--------->+-----------------+                 |
+                    |                   |    Headscale    |<-- 3478/UDP     |
+                    |                   | (Coord. + DERP) |    (STUN)       |
+                    +-------------------+-----------------+-----------------+
+                                                 ^
+                                                 | Sinalização / NAT traversal
+               +---------------------------------+---------------------------------+
+               |                                                                   |
+               v                                                                   v
+      +------------------+             WireGuard P2P direto               +------------------+
+      |  Cliente Remoto  |<==============================================>|  Agente Proxmox  |
+      |  (cloud-client)  |         (fallback via DERP se necessário)      |  (Containers)    |
+      +------------------+                                                +------------------+
+```
+
+### Principais Responsabilidades
+- **Gestão de Usuários e Ambientes:** cadastro e autenticação JWT de administradores, criação/listagem/exclusão de ambientes e isolamento lógico por ambiente.
+- **Comunicação em Tempo Real com Agentes:** canal WebSocket (`/api/ws`) para registro de agentes Proxmox, heartbeats, sincronização de nós/containers publicados e despacho de comandos de provisionamento.
+- **Orquestração VPN com Headscale:** criação de usuários isolados por ambiente, emissão de *pre-auth keys*, sincronização periódica do estado real dos nós e catálogo de endpoints/portas de rede.
+- **Autorização e Ciclo de Vida de Conexões:** validação de tokens de acesso, emissão de credenciais de conexão para clientes, confirmação de sessão, auditoria e expiração automática de conexões pendentes.
+- **Rotinas em Background (Lifespan):**
+  - Limpeza periódica de conexões pendentes expiradas (a cada 180s e no startup).
+  - Sincronização contínua de estado entre o banco relacional e o Headscale (intervalo configurável via `HEADSCALE_SYNC_INTERVAL`).
 
 ---
 
-##  Estrutura do Repositório
+## Stack Tecnológica
+
+| Camada | Tecnologia |
+| :--- | :--- |
+| Linguagem & Gerenciador | Python 3.13+, [uv](https://github.com/astral-sh/uv) |
+| Framework Web & Realtime | FastAPI, Uvicorn, WebSockets |
+| Persistência & Migrações | PostgreSQL 16, SQLAlchemy 2.0, `psycopg2-binary`, Alembic |
+| Autenticação & Segurança | PyJWT (HS256), bcrypt, Pydantic Settings |
+| Coordenação VPN Mesh | Headscale (WireGuard + STUN/DERP) |
+| Proxy Reverso & TLS | Caddy 2 (Let's Encrypt automático em produção) |
+| Qualidade & CI | Pytest (78 testes), GitHub Actions |
+
+---
+
+## Estrutura do Repositório
 
 ```text
 cloud_control_api/
 ├── app/
-│   ├── core/           # Configurações globais (Settings/Pydantic) e segurança (JWT)
-│   ├── db/             # Conexão assíncrona do SQLAlchemy e Base dos modelos
-│   ├── models/         # Modelos de banco de dados (Ambientes, Tokens, Conexões)
-│   ├── schemas/        # Schemas Pydantic / DTOs de entrada e saída
-│   ├── routes/         # Rotas da API REST e WebSockets
-│   └── services/       # Lógica de negócio (Headscale client, provisionamento, tokens)
-├── migrations/         # Versões e migrações do banco (Alembic)
-├── docker/
-│   ├── caddy/          # Caddyfiles para ambiente local e produção
-│   └── headscale/      # Configurações do Headscale (prefixos IP, portas e DERP)
-├── docs/
-│   ├── guia_definitivo_vps.md     # 🏆 Guia Definitivo: Do zero ao deploy na VPS com domínio real
-│   ├── guia_ambiente_local.md     # Guia passo a passo para testes de bancada no PC
-│   └── guia_deploy_vps_producao.md # Guia de arquitetura e implantação em VPS
-├── scripts/
-│   ├── setup_local_cloud.sh       # Inicialização automatizada da bancada local
-│   ├── setup_vps_production.sh    # Deploy automatizado na VPS com comando único
-│   └── deploy_vps.sh              # Script rápido de atualização contínua
-├── Dockerfile          # Imagem Docker de produção da API (com Alembic no startup)
-├── entrypoint.sh       # Executa 'alembic upgrade head' antes de iniciar o Uvicorn
-├── pyproject.toml      # Configuração do projeto e dependências
-└── docker-compose.*    # Arquivos compose para local e produção
+│   ├── api/                 # Rotas voltadas ao cliente final e catálogo de rede
+│   ├── auth/                # JWT, hash de senhas (bcrypt) e dependências de autenticação
+│   ├── controllers/         # Rotas REST de autenticação, agentes e ambientes
+│   ├── core/                # Configurações tipadas (Pydantic Settings)
+│   ├── db/                  # Engine SQLAlchemy, SessionLocal e inicialização de schema
+│   ├── dtos/                # Contratos de entrada/saída (Pydantic)
+│   ├── integrations/
+│   │   └── headscale/       # Cliente HTTP, mappers, DTOs e exceções do Headscale
+│   ├── models/              # Modelos ORM (User, Environment, Connection, HeadscaleNode, etc.)
+│   ├── realtime/            # Servidor WebSocket, gerenciador de conexões, protocolo e handlers
+│   ├── repositories/        # Camada de acesso a dados por entidade
+│   ├── services/            # Regras de negócio, sincronização e orquestração Headscale
+│   ├── utils/               # Utilitários compartilhados (ex.: Circuit Breaker)
+│   └── main.py              # Entrypoint FastAPI, rotas base e tarefas em background
+├── alembic/                 # Histórico de migrações de banco de dados
+├── docs/                    # Documentação arquitetural, protocolos e guias de deploy
+├── tests/                   # Suíte de testes unitários e de integração (Pytest)
+├── .github/workflows/       # Pipelines de CI (testes) e CD (deploy)
+├── alembic.ini              # Configuração do Alembic
+└── pyproject.toml           # Dependências e configuração do projeto/pytest
 ```
 
 ---
 
-## ⚡ Como Executar
+## Superfície da API
 
-### 1. Ambiente Local (Bancada de Testes no seu PC)
-Para subir todo o ecossistema localmente (PostgreSQL, Headscale, Caddy e API) para testes com um Proxmox na mesma rede:
+Todas as rotas da aplicação são expostas sob o prefixo `/api` (com documentação interativa disponível em `/docs` e `/redoc`).
+
+| Grupo | Prefixo | Finalidade |
+| :--- | :--- | :--- |
+| **Health** | `/health`, `/api/health` | Verificação de disponibilidade da API |
+| **Authentication** | `/api/auth` | Registro de usuários e login com emissão de token JWT |
+| **Environments** | `/api/environments` | Criação, listagem e exclusão de ambientes gerenciados |
+| **Agent** | `/api/agent` | Registro e desregistro de agentes Proxmox vinculados a um ambiente |
+| **Realtime (WS)** | `/api/ws` | Canal WebSocket bidirecional para heartbeats, sincronização e eventos |
+| **Client** | `/api/client` | Solicitação e confirmação de conexão de clientes remotos via token de acesso |
+| **Network Discovery** | `/api/network` | Consulta ao catálogo de endpoints, DNS e portas publicadas |
+
+---
+
+## Variáveis de Ambiente
+
+Crie um arquivo `.env` na raiz do projeto (ou injete via ambiente/Compose):
+
+| Variável | Obrigatória | Padrão | Descrição |
+| :--- | :---: | :--- | :--- |
+| `DATABASE_URL` | Sim | — | String de conexão SQLAlchemy (ex.: `postgresql://user:pass@localhost:5432/cloud_control_api` ou `sqlite:///./dev.db`) |
+| `JWT_SECRET_KEY` | Sim | — | Chave secreta usada para assinar tokens JWT (use um segredo forte gerado aleatoriamente em produção) |
+| `JWT_ALGORITHM` | Não | `HS256` | Algoritmo de assinatura JWT |
+| `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | Não | `1440` | Tempo de expiração dos tokens JWT em minutos |
+| `HEADSCALE_URL` | Não | `""` | URL interna da API do Headscale (ex.: `http://headscale:8080`) |
+| `HEADSCALE_PUBLIC_URL` | Não | `""` | URL pública do servidor de coordenação usada pelos clientes (ex.: `https://vpn.seu-dominio.com`) |
+| `HEADSCALE_API_KEY` | Não | `""` | Chave administrativa para comunicação com o Headscale |
+| `HEADSCALE_TIMEOUT` | Não | `10` | Timeout (em segundos) das requisições HTTP ao Headscale |
+| `HEADSCALE_SYNC_INTERVAL` | Não | `30` | Intervalo (em segundos) da rotina periódica de sincronização com o Headscale |
+
+---
+
+## Como Executar
+
+### Pré-requisitos
+- Python 3.13+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- PostgreSQL 16 (ou SQLite para desenvolvimento/testes locais)
+
+### 1. Desenvolvimento Local
 
 ```bash
-./scripts/setup_local_cloud.sh
-```
-> Consulte o [Guia de Execução Local](docs/guia_ambiente_local.md) para detalhes de configuração no Proxmox e no cliente.
+# Instalar dependências (incluindo grupo dev)
+uv sync --frozen --group dev
 
-### 2. Ambiente de Produção (VPS com Domínio Público e SSL)
-Para subir na VPS com domínio real (ex: `douglaspaz.site`) e emissão automática de SSL Let's Encrypt:
-
-```bash
-./scripts/setup_vps_production.sh douglaspaz.site
-```
-> Consulte o [Guia Definitivo de Deploy na VPS](docs/guia_definitivo_vps.md) para o passo a passo completo, arquitetura, DNS, firewall e resolução de problemas.
-
-### 3. Desenvolvimento Local (Direto na Máquina com uv)
-Se preferir rodar a API fora do Docker:
-
-```bash
-# 1. Instalar dependências
-uv sync
-
-# 2. Configurar variáveis no .env
-cp .env.example .env
-
-# 3. Executar as migrações no banco
+# Aplicar migrações do banco de dados
 uv run alembic upgrade head
 
-# 4. Iniciar o servidor de desenvolvimento
-uv run uvicorn app.main:app --reload --port 8000
+# Iniciar o servidor em modo desenvolvimento
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
+Após iniciar, a documentação interativa estará acessível em:
+- Swagger UI: `http://localhost:8000/docs`
+- ReDoc: `http://localhost:8000/redoc`
+
+### 2. Produção (VPS com Docker, Caddy e Headscale)
+
+Em produção, a stack recomendada roda isolada em rede Docker interna com **Caddy** na borda (terminação TLS via Let's Encrypt), **Headscale** com DERP embutido e **PostgreSQL 16**.
+
+**Portas expostas no plano de controle da VPS:**
+- `80/TCP` — redirecionamento HTTP para HTTPS e desafio ACME (Let's Encrypt)
+- `443/TCP` — tráfego HTTPS da API/Portal (`https://<dominio>`) e do Headscale/DERP (`https://vpn.<dominio>`)
+- `3478/UDP` — STUN para descoberta de NAT e negociação WireGuard P2P
+- `22/TCP` — administração via SSH
+
+As portas internas da API (`8000/TCP`), HTTP do Headscale (`8080/TCP`) e PostgreSQL (`5432/TCP`) permanecem inacessíveis externamente.
+
 ---
 
-## 🔌 Principais Endpoints
+## Testes e Integração Contínua
 
-| Método | Endpoint | Descrição |
-| :--- | :--- | :--- |
-| `GET` | `/api/health` | Healthcheck da API e status dos serviços |
-| `POST` | `/api/client/connect` | Valida o token de acesso e entrega os parâmetros de conexão VPN |
-| `POST` | `/api/client/confirm` | Confirma o estabelecimento bem-sucedido do túnel pelo cliente |
-| `WS` | `/api/ws/agent` | Conexão WebSocket bidirecional para os agentes Proxmox |
-| `GET` | `/docs` | Documentação interativa da API via Swagger UI |
+A suíte cobre autenticação, expiração/sincronização de tokens, validação e segurança de conexões de clientes, integração e sincronização de estado com Headscale, exclusão de ambientes, catálogo de endpoints e circuit breaker.
+
+```bash
+# Executar toda a suíte de testes
+uv run pytest -v
+```
+
+No GitHub Actions, o workflow [.github/workflows/tests.yml](.github/workflows/tests.yml) executa automaticamente `uv sync --frozen --group dev` e `uv run pytest -v` em todos os pushes e Pull Requests direcionados às branches `main` e `test`.
 
 ---
 
-## ⚙️ Variáveis de Ambiente (`.env`)
+## Documentação Adicional
 
-| Variável | Padrão | Descrição |
-| :--- | :--- | :--- |
-| `DATABASE_URL` | - | String de conexão assíncrona do PostgreSQL (`postgresql+asyncpg://...`) |
-| `HEADSCALE_URL` | `http://headscale:8080` | URL interna para a API chamar o Headscale |
-| `HEADSCALE_PUBLIC_URL` | `https://<IP_OU_DOMINIO>:8443` | URL pública que o Proxmox e clientes usam para autenticar na VPN |
-| `HEADSCALE_API_KEY` | - | Chave de API administrativa gerada no Headscale |
-| `JWT_SECRET_KEY` | - | Chave de assinatura para tokens JWT |
-| `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `1440` | Tempo de expiração dos tokens (em minutos) |
+Documentos técnicos detalhados disponíveis no diretório `docs/`:
+- [Arquitetura Atual](docs/CURRENT_ARCHITECTURE.md)
+- [Fluxo Realtime](docs/REALTIME_FLOW.md)
+- [Protocolo WebSocket](docs/WEBSOCKET_PROTOCOL.md)
+- [Análise Técnica de Sincronização de Estado](docs/ANALISE_TECNICA_SINCRONIZACAO_ESTADO.md)
+- [Guia de Integração com o Frontend](docs/GUIA_INTEGRACAO_FRONTEND.md)
