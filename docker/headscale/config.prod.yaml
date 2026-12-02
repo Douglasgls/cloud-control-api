@@ -1,0 +1,45 @@
+# Configuração do Headscale para Produção na VPS
+# Utiliza o subdomínio dedicado com HTTPS oficial da Let's Encrypt (porta 443 padrão)
+server_url: https://vpn.douglaspaz.site
+listen_addr: 0.0.0.0:8080
+metrics_listen_addr: 0.0.0.0:9090
+grpc_listen_addr: 0.0.0.0:50443
+grpc_allow_insecure: true
+
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: "headscale-prod"
+    region_name: "Headscale Cloud Production DERP"
+    stun_listen_addr: "0.0.0.0:3478"
+    private_key_path: /var/lib/headscale/derp_server_private.key
+  urls: []
+  paths: []
+  auto_update_enabled: false
+
+disable_check_updates: true
+
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+
+dns:
+  magic_dns: false
+  base_domain: cloud.prod
+  nameservers:
+    global:
+      - 1.1.1.1
+      - 8.8.8.8
+
+node:
+  ephemeral:
+    inactivity_timeout: 30m
+
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key

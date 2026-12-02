@@ -65,7 +65,7 @@ class ConnectionResponseBuilder:
 
             instructions = ConnectionInstructionsDTO(
                 connection_id=conn_id,
-                login_server=settings.headscale_url,
+                login_server=settings.effective_headscale_public_url,
                 preauth_key=key_str,
                 hostname=hostname,
                 tailscale_ip=tailscale_ip,

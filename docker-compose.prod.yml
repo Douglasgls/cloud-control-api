@@ -1,0 +1,101 @@
+# ==============================================================================
+# Docker Compose para Produção (VPS com Domínio Público e SSL Automático)
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. Banco de Dados Relacional (PostgreSQL 16)
+  # ----------------------------------------------------------------------------
+  db:
+    image: postgres:16-alpine
+    container_name: cloud_prod_db
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD deve ser definido no arquivo .env em producao}
+      POSTGRES_DB: ${POSTGRES_DB:-cloud_control_api}
+    volumes:
+      - prod_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-admin} -d ${POSTGRES_DB:-cloud_control_api}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cloud_prod_net
+
+  # ----------------------------------------------------------------------------
+  # 2. Servidor de Coordenação VPN (Headscale com DERP Relay)
+  # ----------------------------------------------------------------------------
+  headscale:
+    image: headscale/headscale:latest
+    container_name: cloud_prod_headscale
+    restart: always
+    volumes:
+      - ./docker/headscale/config.prod.yaml:/etc/headscale/config.yaml:ro
+      - prod_headscale_data:/var/lib/headscale
+    ports:
+      - "3478:3478/udp" # STUN para descoberta de NAT do Tailscale
+    command: serve
+    networks:
+      - cloud_prod_net
+
+  # ----------------------------------------------------------------------------
+  # 3. Backend REST & WebSocket (Cloud Control API FastAPI)
+  # ----------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cloud_prod_api
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy
+      headscale:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD deve ser definido no arquivo .env em producao}@db:5432/${POSTGRES_DB:-cloud_control_api}
+      DATABASE_ECHO: "false"
+      HEADSCALE_URL: http://headscale:8080
+      HEADSCALE_PUBLIC_URL: https://vpn.${DOMAIN:-douglaspaz.site}
+      HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:-}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY deve ser definido no arquivo .env em producao}
+      JWT_ALGORITHM: HS256
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      ENVIRONMENT: production
+    networks:
+      - cloud_prod_net
+
+  # ----------------------------------------------------------------------------
+  # 4. Proxy Reverso & SSL Let's Encrypt (Caddy Server)
+  # ----------------------------------------------------------------------------
+  caddy:
+    image: caddy:2-alpine
+    container_name: cloud_prod_caddy
+    restart: always
+    ports:
+      - "80:80"     # HTTP para redirecionamento e validação ACME Let's Encrypt
+      - "443:443"   # HTTPS oficial Let's Encrypt (douglaspaz.site e vpn.douglaspaz.site)
+    volumes:
+      - ./docker/caddy/Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      - ${FRONTEND_DIST_PATH:-/var/www/cloud-control-app}:/srv/app/dist:ro
+      - prod_caddy_data:/data    # Guarda os certificados emitidos pela Let's Encrypt
+      - prod_caddy_config:/config
+    environment:
+      DOMAIN: ${DOMAIN:-douglaspaz.site}
+    depends_on:
+      - api
+      - headscale
+    networks:
+      - cloud_prod_net
+
+volumes:
+  prod_pg_data:
+  prod_headscale_data:
+  prod_caddy_data:
+  prod_caddy_config:
+
+networks:
+  cloud_prod_net:
+    driver: bridge

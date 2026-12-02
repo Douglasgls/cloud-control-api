@@ -112,7 +112,7 @@ class ProvisioningOrchestrator:
                         "api_local_container_id": container.api_local_container_id,
                         "container_number": container.container_number,
                         "preauth_key": active_key.key_name,
-                        "headscale_url": self.settings.headscale_url,
+                        "headscale_url": self.settings.effective_headscale_public_url,
                         "headscale_user": db_user.name,
                     }
                     message = WebSocketMessage(
