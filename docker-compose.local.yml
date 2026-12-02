@@ -1,0 +1,94 @@
+services:
+  # 1. Banco de Dados PostgreSQL
+  db:
+    image: postgres:16-alpine
+    container_name: local_cloud_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+      POSTGRES_DB: cloud_control_api
+    ports:
+      - "5432:5432"
+    volumes:
+      - local_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d cloud_control_api"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - local_cloud_net
+
+  # 2. Servidor de VPN e Coordenação Headscale
+  headscale:
+    image: headscale/headscale:latest
+    container_name: local_cloud_headscale
+    command: serve
+    restart: unless-stopped
+    volumes:
+      - ./docker/headscale/config.yaml:/etc/headscale/config.yaml:ro
+      - local_headscale_data:/var/lib/headscale
+    ports:
+      - "8080:8080"
+      - "3478:3478/udp"
+    networks:
+      - local_cloud_net
+
+  # 3. Cloud Control API (FastAPI + Alembic)
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: local_cloud_api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://admin:admin@db:5432/cloud_control_api
+      JWT_SECRET_KEY: local-dev-secret-key-32-chars-minimum!
+      JWT_ALGORITHM: HS256
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: 120
+      HEADSCALE_URL: http://headscale:8080
+      HEADSCALE_PUBLIC_URL: https://${LOCAL_IP:-192.168.0.181}:8443
+      HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:-}
+      HEADSCALE_TIMEOUT: 10
+      HEADSCALE_SYNC_INTERVAL: 15
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      headscale:
+        condition: service_started
+    networks:
+      - local_cloud_net
+
+  # 4. Proxy Reverso Caddy com HTTPS local automático
+  caddy:
+    image: caddy:2-alpine
+    container_name: local_cloud_caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8443:8443"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${FRONTEND_DIST_PATH:-/home/douglas/Documents/front/cloud-control-app/dist}:/srv/app/dist:ro
+      - local_caddy_data:/data
+      - local_caddy_config:/config
+    depends_on:
+      - api
+      - headscale
+    networks:
+      - local_cloud_net
+
+volumes:
+  local_pg_data:
+  local_headscale_data:
+  local_caddy_data:
+  local_caddy_config:
+
+networks:
+  local_cloud_net:
+    driver: bridge
+

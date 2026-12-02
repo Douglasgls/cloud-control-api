@@ -1,0 +1,21 @@
+# Caddyfile de Produção (com Emissão Automática de Certificados Let's Encrypt / ZeroSSL)
+
+# 1. Portal Web (Frontend SPA) + API Backend FastAPI (Porta 443 HTTPS)
+{$DOMAIN:douglaspaz.site} {
+    # Chamadas para a API FastAPI
+    handle /api* {
+        reverse_proxy api:8000
+    }
+
+    # Frontend SPA (Cloud Control App)
+    handle {
+        root * /srv/app/dist
+        file_server
+        try_files {path} {path}/ /index.html
+    }
+}
+
+# 2. Servidor de Coordenação VPN Headscale & DERP Relay (Porta 443 HTTPS)
+vpn.{$DOMAIN:douglaspaz.site} {
+    reverse_proxy headscale:8080
+}
