@@ -66,6 +66,13 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
     echo "==> Docker e Docker Compose instalados com sucesso!"
 fi
 
+# Definir comando Docker (usa sudo caso o usuário atual ainda não tenha permissão no socket nesta sessão)
+if docker info >/dev/null 2>&1; then
+    DOCKER_CMD="docker"
+else
+    DOCKER_CMD="$SUDO_CMD docker"
+fi
+
 # 3. Configuração do Firewall (UFW) se instalado
 if command -v ufw >/dev/null 2>&1 && $SUDO_CMD ufw status | grep -q "Status: active"; then
     echo "==> Configurando regras de firewall UFW..."
@@ -155,23 +162,31 @@ fi
 
 # 7. Subir Banco de Dados e Headscale
 echo "==> Subindo Banco PostgreSQL e Servidor Headscale..."
-docker compose -f docker-compose.prod.yml up -d db headscale
+$DOCKER_CMD compose -f docker-compose.prod.yml up -d db headscale
 
 echo "==> Aguardando Headscale e Banco ficarem saudáveis..."
+HEADSCALE_READY=false
 for i in {1..30}; do
-    if docker exec cloud_prod_headscale headscale version >/dev/null 2>&1; then
+    if $DOCKER_CMD exec cloud_prod_headscale headscale version >/dev/null 2>&1; then
         echo "==> Headscale pronto!"
+        HEADSCALE_READY=true
         break
     fi
     sleep 1
 done
 
+if [ "$HEADSCALE_READY" != "true" ]; then
+    echo "Erro: Headscale não respondeu dentro do tempo esperado."
+    $DOCKER_CMD compose -f docker-compose.prod.yml ps
+    exit 1
+fi
+
 # Criar usuário default no Headscale se não existir
-docker exec cloud_prod_headscale headscale users create default 2>/dev/null || true
+$DOCKER_CMD exec cloud_prod_headscale headscale users create default 2>/dev/null || true
 
 # 8. Gerar Chave da API do Headscale e salvar no .env
 echo "==> Gerando chave de API administrativa do Headscale..."
-API_KEY=$(docker exec cloud_prod_headscale headscale apikeys create --expiration 365d | tail -n 1 | tr -d '\r')
+API_KEY=$($DOCKER_CMD exec cloud_prod_headscale headscale apikeys create --expiration 365d | tail -n 1 | tr -d '\r')
 
 if grep -q "^HEADSCALE_API_KEY=" .env; then
     sed -i "s|^HEADSCALE_API_KEY=.*|HEADSCALE_API_KEY=$API_KEY|g" .env
@@ -182,15 +197,35 @@ echo "==> Chave de API Headscale configurada no .env com sucesso!"
 
 # 9. Subir a API FastAPI e o Caddy (Executa Alembic migrations no startup)
 echo "==> Construindo e subindo Cloud Control API e Caddy Reverse Proxy..."
-docker compose -f docker-compose.prod.yml up -d --build api caddy
+$DOCKER_CMD compose -f docker-compose.prod.yml up -d --build api caddy
 
-echo "==> Aguardando emissão dos certificados SSL Let's Encrypt (10 segundos)..."
-sleep 10
+# 10. Validação Automática de Saúde dos Endpoints via Caddy (HTTPS)
+echo "==> Aguardando emissão dos certificados SSL e validando endpoints via Caddy..."
+API_STATUS="000"
+HEADSCALE_STATUS="000"
 
-# 10. Validação Automática de Saúde dos Endpoints
-echo "==> Validando status dos endpoints..."
-API_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:8000/api/health" 2>/dev/null || echo "000")
-HEADSCALE_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:8080/health" 2>/dev/null || echo "000")
+for i in {1..30}; do
+    API_STATUS=$(curl -sS --max-time 5 --resolve "$DOMAIN:443:127.0.0.1" -o /dev/null -w "%{http_code}" "https://$DOMAIN/api/health" 2>/dev/null || echo "000")
+    HEADSCALE_STATUS=$(curl -sS --max-time 5 --resolve "vpn.$DOMAIN:443:127.0.0.1" -o /dev/null -w "%{http_code}" "https://vpn.$DOMAIN/health" 2>/dev/null || echo "000")
+
+    if [ "$API_STATUS" = "200" ] && [ "$HEADSCALE_STATUS" = "200" ]; then
+        break
+    fi
+    sleep 2
+done
+
+if [ "$API_STATUS" != "200" ] || [ "$HEADSCALE_STATUS" != "200" ]; then
+    echo "=========================================================="
+    echo "  ERRO: Falha na validação de saúde dos serviços em produção!"
+    echo "=========================================================="
+    echo "• Healthcheck da API (https://$DOMAIN/api/health): HTTP $API_STATUS"
+    echo "• Headscale VPN (https://vpn.$DOMAIN/health):      HTTP $HEADSCALE_STATUS"
+    echo "=========================================================="
+    echo "Status dos containers:"
+    $DOCKER_CMD compose -f docker-compose.prod.yml ps
+    echo "Dica: verifique os logs com: $DOCKER_CMD compose -f docker-compose.prod.yml logs --tail=50 api headscale caddy"
+    exit 1
+fi
 
 echo "=========================================================="
 echo "          Cloud de Produção Implantada com Sucesso!       "
@@ -198,11 +233,11 @@ echo "=========================================================="
 echo "• Portal Web (Frontend): https://$DOMAIN"
 echo "• API REST da Cloud:     https://$DOMAIN/api"
 echo "• Healthcheck da API:    https://$DOMAIN/api/health (HTTP $API_STATUS)"
-echo "• Headscale VPN Server:  https://vpn.$DOMAIN (HTTP $HEADSCALE_STATUS)"
+echo "• Headscale VPN Server:  https://vpn.$DOMAIN/health (HTTP $HEADSCALE_STATUS)"
 echo "• STUN Relay (UDP):      $DOMAIN:3478"
 echo "=========================================================="
 echo "Status dos containers:"
-docker compose -f docker-compose.prod.yml ps
+$DOCKER_CMD compose -f docker-compose.prod.yml ps
 echo "=========================================================="
 echo "Próximos passos simples:"
 echo "1. No Proxmox: execute o instalador /root/install-local.sh apontando para $DOMAIN"
