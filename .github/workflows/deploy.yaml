@@ -2,41 +2,135 @@ name: Deploy
 
 on:
   workflow_dispatch:
-  pull_request:
-    types: [closed]
+  push:
     branches:
       - main
 
-jobs:
-  deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+permissions:
+  contents: read
 
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Pytest before deploy
     runs-on: ubuntu-latest
 
+    env:
+      DATABASE_URL: sqlite:///./test.db
+      JWT_SECRET_KEY: ci-test-jwt-secret-key-not-for-production
+      JWT_ALGORITHM: HS256
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: "60"
+      HEADSCALE_URL: http://localhost:8080
+      HEADSCALE_PUBLIC_URL: http://localhost:8080
+      HEADSCALE_API_KEY: ci-test-headscale-api-key
+
     steps:
-      - name: Preparar SSH
-        uses: webfactory/ssh-agent@v0.9.0
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.13
+        uses: astral-sh/setup-uv@v5
         with:
-          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          enable-cache: true
+          python-version: "3.13"
 
-      - name: Deploy na VPS
+      - name: Install dependencies
+        run: uv sync --frozen --group dev
+
+      - name: Run test suite
+        run: uv run pytest -v
+
+  deploy:
+    name: Deploy Docker Compose on VPS
+    needs: test
+    runs-on: ubuntu-latest
+
+    env:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      DEPLOY_PATH: ${{ vars.VPS_DEPLOY_PATH || '~/cloud_control_api' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
-          ssh -o StrictHostKeyChecking=no \
-            ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} << 'EOF'
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
-            set -e
+      - name: Sync project files to VPS
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 \
+            "${SSH_USER}@${SSH_HOST}" "mkdir -p ${DEPLOY_PATH}"
 
-            cd ~/api/cloud-control-api
+          rsync -az --delete \
+            --exclude='.git' \
+            --exclude='.env' \
+            --exclude='.venv' \
+            --exclude='__pycache__' \
+            --exclude='.pytest_cache' \
+            --exclude='*.db' \
+            -e "ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15" \
+            ./ "${SSH_USER}@${SSH_HOST}:${DEPLOY_PATH}/"
 
-            echo "Atualizando código..."
-            git pull origin main
+      - name: Build, restart containers and validate health on VPS
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 \
+            "${SSH_USER}@${SSH_HOST}" "DEPLOY_PATH=${DEPLOY_PATH} bash -s" << 'EOF'
+          set -euo pipefail
 
-            echo "Reiniciando serviço..."
-            sudo systemctl restart cloud-control
+          eval cd "$DEPLOY_PATH"
+          echo "==> Diretório de deploy: $(pwd)"
 
-            echo "Verificando serviço..."
-            sudo systemctl is-active --quiet cloud-control
+          if [ ! -f .env ]; then
+            echo "Erro: arquivo .env não encontrado em $(pwd)."
+            exit 1
+          fi
 
-            echo "Deploy concluído com sucesso!"
+          DOMAIN=$(grep -E '^DOMAIN=' .env | head -n 1 | cut -d '=' -f2- | tr -d ' "\r' || true)
+          DOMAIN="${DOMAIN:-douglaspaz.site}"
 
+          echo "==> Atualizando stack Docker Compose (docker-compose.prod.yml)..."
+          docker compose -f docker-compose.prod.yml up -d --build
+
+          echo "==> Validando saúde da API e do Headscale via Caddy (${DOMAIN})..."
+          API_STATUS="000"
+          HEADSCALE_STATUS="000"
+
+          for i in $(seq 1 30); do
+            API_STATUS=$(curl -sS --max-time 5 --resolve "${DOMAIN}:443:127.0.0.1" -o /dev/null -w "%{http_code}" "https://${DOMAIN}/api/health" 2>/dev/null || echo "000")
+            HEADSCALE_STATUS=$(curl -sS --max-time 5 --resolve "vpn.${DOMAIN}:443:127.0.0.1" -o /dev/null -w "%{http_code}" "https://vpn.${DOMAIN}/health" 2>/dev/null || echo "000")
+
+            if [ "$API_STATUS" = "200" ] && [ "$HEADSCALE_STATUS" = "200" ]; then
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$API_STATUS" != "200" ] || [ "$HEADSCALE_STATUS" != "200" ]; then
+            echo "Erro: falha na validação de saúde pós-deploy!"
+            echo "• API (https://${DOMAIN}/api/health): HTTP ${API_STATUS}"
+            echo "• Headscale (https://vpn.${DOMAIN}/health): HTTP ${HEADSCALE_STATUS}"
+            docker compose -f docker-compose.prod.yml ps
+            docker compose -f docker-compose.prod.yml logs --tail=50 api headscale caddy
+            exit 1
+          fi
+
+          echo "==> Limpando imagens Docker obsoletas (dangling)..."
+          docker image prune -f
+
+          echo "==> Deploy concluído com sucesso! (API: HTTP ${API_STATUS}, Headscale: HTTP ${HEADSCALE_STATUS})"
+          docker compose -f docker-compose.prod.yml ps
           EOF
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
