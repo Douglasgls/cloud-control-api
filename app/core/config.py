@@ -19,6 +19,18 @@ class Settings(BaseSettings):
     headscale_timeout: int = 10
     headscale_sync_interval: int = 30
 
+    # Redis & Cache Settings (Rate Limit, JWT Blacklist, Agent Presence)
+    redis_url: str = ""
+    redis_socket_timeout: float = 2.0
+    redis_heartbeat_ttl_seconds: int = 90
+
+    # Rate Limiting Settings
+    rate_limit_enabled: bool = True
+    rate_limit_auth_max_requests: int = 10
+    rate_limit_auth_window_seconds: int = 60
+    rate_limit_client_max_requests: int = 30
+    rate_limit_client_window_seconds: int = 60
+
     @field_validator("headscale_url", "headscale_public_url", mode="before")
     @classmethod
     def format_headscale_url(cls, v: str) -> str:

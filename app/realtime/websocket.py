@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketException, Query, st
 import jwt
 from jwt.exceptions import InvalidTokenError
 
+from app.auth.blacklist import JWTBlacklistService
 from app.auth.jwt import decode_access_token
 from app.realtime.connection_manager import ConnectionManager
 from app.realtime.dispatcher import Dispatcher
@@ -50,6 +51,8 @@ async def websocket_endpoint(
         payload = decode_access_token(token)
         if payload.get("type") != "agent":
             raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token type")
+        if JWTBlacklistService().is_revoked(payload.get("jti")):
+            raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason="Token revoked")
         
         environment_id = payload.get("environment_id")
         user_id = payload.get("user_id")

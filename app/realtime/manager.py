@@ -10,6 +10,7 @@ from app.realtime.models import Connection
 from app.realtime.connection_manager import ConnectionManager
 from app.realtime.dispatcher import Dispatcher
 from app.realtime.protocol import WebSocketMessage, WebSocketResponse
+from app.services.agent_presence_service import AgentPresenceService
 from app.services.environment_service import EnvironmentService
 from app.services.environment_sync_service import EnvironmentSyncService
 from app.services.headscale.provisioning_orchestrator import ProvisioningOrchestrator
@@ -74,6 +75,7 @@ class RealtimeManager:
         
         self.connection_manager.connect(connection)
         self._update_environment_status(environment_id, is_online=True, last_ping=now)
+        AgentPresenceService().mark_online(environment_id, last_ping=now)
         
         # Initiate environment sync as a background task
         self.trigger_environment_sync(connection)
@@ -87,10 +89,11 @@ class RealtimeManager:
                     logger.error(f"Error parsing websocket message JSON: {e}")
                     continue
                 
-                # Update last ping globally when any valid message arrives
+                # Renew ephemeral presence in Redis (falls back to PostgreSQL if Redis unavailable)
                 now = datetime.now(timezone.utc)
                 connection.last_heartbeat = now
-                self._update_environment_status(environment_id, is_online=True, last_ping=now)
+                if not AgentPresenceService().mark_online(environment_id, last_ping=now):
+                    self._update_environment_status(environment_id, is_online=True, last_ping=now)
 
                 # Check if it's a Response (has 'success' field)
                 if "success" in payload:
@@ -113,4 +116,5 @@ class RealtimeManager:
                 
         except WebSocketDisconnect:
             self.connection_manager.disconnect(environment_id)
+            AgentPresenceService().mark_offline(environment_id)
             self._update_environment_status(environment_id, is_online=False, last_ping=datetime.now(timezone.utc))

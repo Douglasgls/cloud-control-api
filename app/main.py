@@ -11,6 +11,7 @@ from app.controllers.agent import router as agent_router
 from app.controllers.environments import router as environments_router
 from app.realtime.websocket import router as realtime_router
 from app.core.config import get_settings
+from app.core.redis import close_redis_client
 from app.db.database import create_database_schema, SessionLocal
 from app.realtime.websocket import connection_manager
 from app.services.connection_cleanup_service import ConnectionCleanupService
@@ -72,6 +73,7 @@ async def lifespan(_: FastAPI):
         await sync_task
     except asyncio.CancelledError:
         pass
+    close_redis_client()
 
 
 

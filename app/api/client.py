@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.core.rate_limit import client_rate_limit
 from app.db.database import get_db
 from app.dtos.client_connection import (
     ClientConnectionConfirmRequestDTO,
@@ -40,6 +41,7 @@ STATUS_CODE_MAP = {
     response_model=ClientConnectionResponseDTO,
     summary="Authorize client connection to a published container",
     description="Validates token, environment, published container, node, and tailscale status before authorizing client connection.",
+    dependencies=[Depends(client_rate_limit)],
 )
 def connect_client(
     data: ClientConnectionRequestDTO,
@@ -68,6 +70,7 @@ def connect_client(
     response_model=ClientConnectionConfirmResponseDTO,
     summary="Confirm client connection handshake after tailscale up",
     description="Confirms that client has successfully connected and transitions connection status to CONNECTED.",
+    dependencies=[Depends(client_rate_limit)],
 )
 def confirm_client(
     data: ClientConnectionConfirmRequestDTO,
