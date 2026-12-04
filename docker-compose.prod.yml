@@ -87,7 +87,39 @@ services:
       - cloud_prod_net
 
   # ----------------------------------------------------------------------------
-  # 4. Proxy Reverso & SSL Let's Encrypt (Caddy Server)
+  # 5. Worker Assíncrono (ARQ — Limpeza Headscale, Expiração Exata e Sync)
+  # ----------------------------------------------------------------------------
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cloud_prod_worker
+    restart: always
+    entrypoint: []
+    command: ["arq", "app.worker.settings.WorkerSettings"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      headscale:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD deve ser definido no arquivo .env em producao}@db:5432/${POSTGRES_DB:-cloud_control_api}
+      DATABASE_ECHO: "false"
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      HEADSCALE_URL: http://headscale:8080
+      HEADSCALE_PUBLIC_URL: https://vpn.${DOMAIN:-douglaspaz.site}
+      HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:-}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY deve ser definido no arquivo .env em producao}
+      JWT_ALGORITHM: HS256
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      ENVIRONMENT: production
+    networks:
+      - cloud_prod_net
+
+  # ----------------------------------------------------------------------------
+  # 6. Proxy Reverso & SSL Let's Encrypt (Caddy Server)
   # ----------------------------------------------------------------------------
   caddy:
     image: caddy:2-alpine

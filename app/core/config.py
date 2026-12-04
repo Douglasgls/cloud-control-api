@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     redis_socket_timeout: float = 2.0
     redis_heartbeat_ttl_seconds: int = 90
 
+    # ARQ Async Worker Settings
+    arq_worker_enabled: bool = True
+    arq_max_tries: int = 5
+    arq_job_timeout_seconds: int = 60
+
     # Rate Limiting Settings
     rate_limit_enabled: bool = True
     rate_limit_auth_max_requests: int = 10
