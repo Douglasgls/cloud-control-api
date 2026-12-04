@@ -8,6 +8,7 @@ from app.repositories.headscale_user_repository import HeadscaleUserRepository
 from app.repositories.headscale_preauth_key_repository import HeadscalePreAuthKeyRepository
 from app.services.headscale.node_service import HeadscaleNodeService
 from app.services.headscale.preauthkey_service import HeadscalePreAuthKeyService
+from app.services.network_endpoint_sync_service import build_unique_headscale_hostname, sanitize_hostname
 from app.integrations.headscale.exceptions import HeadscaleNotFoundError, HeadscaleRequestError
 
 logger = logging.getLogger(__name__)
@@ -79,22 +80,35 @@ class ContainerCleanupService:
         # LAYER 2 & 3: Fallback by hostname directly in Headscale API
         if headscale_user_name:
             try:
+                unique_hostname = build_unique_headscale_hostname(
+                    container.name,
+                    environment_id,
+                    container.container_number,
+                )
+                friendly_name = sanitize_hostname(container.name)
                 # Fetch all nodes for this user from the API
                 api_nodes = self.headscale_node_service.list(user=headscale_user_name)
                 for api_node in api_nodes:
-                    hostname = getattr(api_node, 'given_name', None) or api_node.name
-                    if not hostname:
+                    raw_name = (getattr(api_node, 'name', None) or '').lower()
+                    given_name = (getattr(api_node, 'given_name', None) or '').lower()
+                    candidates = {raw_name, given_name} - {''}
+                    if not candidates:
                         continue
-                        
-                    # Match Layer 2: Exact container name
-                    if hostname == container.name:
+
+                    # Match Layer 2: Unique Headscale hostname or exact container name
+                    if unique_hostname.lower() in candidates or container.name.lower() in candidates or friendly_name in candidates:
                         nodes_to_delete.add(str(api_node.id))
-                        logger.info(f"[CLEANUP] Found orphaned container node by name: {hostname} (ID: {api_node.id})")
-                        
-                    # Match Layer 3: Client nodes format client-{container.name}-*
-                    elif hostname.startswith(f"client-{container.name}"):
+                        logger.info(f"[CLEANUP] Found orphaned container node by name: {given_name or raw_name} (ID: {api_node.id})")
+
+                    # Match Layer 3: Client nodes format client-{container.name}* or client-{unique_hostname}*
+                    elif any(
+                        c.startswith(f"client-{container.name.lower()}")
+                        or c.startswith(f"client-{friendly_name}")
+                        or c.startswith(f"client-{unique_hostname.lower()}")
+                        for c in candidates
+                    ):
                         nodes_to_delete.add(str(api_node.id))
-                        logger.info(f"[CLEANUP] Found orphaned client node by name: {hostname} (ID: {api_node.id})")
+                        logger.info(f"[CLEANUP] Found orphaned client node by name: {given_name or raw_name} (ID: {api_node.id})")
             except Exception as e:
                 logger.error(f"[CLEANUP] Failed to fetch nodes from API for user {headscale_user_name}: {e}")
                 # We continue to delete at least the nodes we found in the DB (Layer 1)

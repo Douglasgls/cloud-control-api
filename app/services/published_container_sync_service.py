@@ -6,7 +6,11 @@ from app.models.published_container import PublishedContainer
 from app.repositories.published_container_repository import PublishedContainerRepository
 from app.services.published_node_sync_service import PublishedNodeSyncService
 from app.services.access_token_sync_service import AccessTokenSyncService
-from app.services.network_endpoint_sync_service import NetworkEndpointSyncService
+from app.services.network_endpoint_sync_service import (
+    NetworkEndpointSyncService,
+    _resolve_friendly_hostname,
+    sanitize_hostname,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +38,8 @@ class PublishedContainerSyncService:
             from app.services.container_cleanup_service import ContainerCleanupService
             cleanup_service = ContainerCleanupService(self.db)
             cleanup_service.cleanup_orphaned_containers(environment_id, orphaned_containers)
+
+        seen_friendly_hostnames: set[str] = set()
 
         for container_dto in containers_dto:
             existing = self.repository.get_by_api_local_id(environment_id, container_dto.api_local_container_id)
@@ -78,8 +84,30 @@ class PublishedContainerSyncService:
             # Sync Node associated with this Container
             self.node_sync_service.sync_node(container.id, container_dto.tailscale)
 
+            # Enforce friendly hostname uniqueness within the same environment
+            friendly_hostname = _resolve_friendly_hostname(container_dto, environment_id=environment_id)
+            if friendly_hostname in seen_friendly_hostnames:
+                suffix = (
+                    str(container_dto.container_number)
+                    if container_dto.container_number is not None
+                    else sanitize_hostname(container_dto.api_local_container_id)[:6]
+                )
+                disambiguated = sanitize_hostname(f"{friendly_hostname}-{suffix}")
+                logger.warning(
+                    f"[CONTAINER SYNC] Duplicate friendly hostname '{friendly_hostname}' in environment "
+                    f"'{environment_id}' for container '{container_dto.api_local_container_id}'. "
+                    f"Disambiguating to '{disambiguated}'."
+                )
+                friendly_hostname = disambiguated
+            seen_friendly_hostnames.add(friendly_hostname)
+
             # Sync NetworkEndpoint associated with this Container
-            self.endpoint_sync_service.sync_container_endpoint(container.id, container_dto)
+            self.endpoint_sync_service.sync_container_endpoint(
+                container.id,
+                container_dto,
+                environment_id=environment_id,
+                friendly_hostname_override=friendly_hostname,
+            )
 
             # Sync Access Tokens associated with this Container
             self.token_sync_service.sync_tokens(container.id, container_dto.access_tokens)

@@ -127,23 +127,97 @@ class PublishedNodeSyncService:
                 try:
                     from app.services.headscale.node_service import HeadscaleNodeService
                     from app.repositories.headscale_user_repository import HeadscaleUserRepository
-                    
+                    from app.services.network_endpoint_sync_service import (
+                        build_unique_headscale_hostname,
+                        sanitize_hostname,
+                    )
+
                     user_repo = HeadscaleUserRepository(self.db)
                     db_user = user_repo.get_by_environment(container.environment_id)
                     if db_user:
                         node_service = HeadscaleNodeService(self.db)
                         api_nodes = node_service.list(db_user.name)
-                        for n in api_nodes:
-                            if n.name.lower() == container.name.lower() or n.given_name.lower() == container.name.lower() or len(api_nodes) == 1:
-                                node_service.sync_registered_node(
-                                    headscale_user_db_id=db_user.id,
-                                    published_container_id=container.id,
-                                    headscale_node_id=n.id,
-                                    hostname=n.name,
-                                    given_name=n.given_name,
-                                    registered=True,
-                                )
+                        matched_node = self._select_matching_headscale_node(
+                            api_nodes=api_nodes,
+                            container=container,
+                            node_dto=node_dto,
+                            unique_hostname=build_unique_headscale_hostname(
+                                container.name,
+                                container.environment_id,
+                                container.container_number,
+                            ),
+                            friendly_hostname=sanitize_hostname(container.name),
+                        )
+                        if matched_node is not None:
+                            node_service.sync_registered_node(
+                                headscale_user_db_id=db_user.id,
+                                published_container_id=container.id,
+                                headscale_node_id=matched_node.id,
+                                machine_key=getattr(matched_node, "machine_key", None),
+                                node_key=getattr(matched_node, "node_key", None),
+                                hostname=matched_node.name,
+                                given_name=matched_node.given_name,
+                                registered=True,
+                            )
                 except Exception as err:
                     logger.warning(f"[NODE SYNC] Optional HeadscaleNode DB sync note: {err}")
 
         return result_node
+
+    @staticmethod
+    def _select_matching_headscale_node(
+        *,
+        api_nodes: list,
+        container: PublishedContainer,
+        node_dto: PublishedTailscaleNodeSnapshotDTO,
+        unique_hostname: str,
+        friendly_hostname: str,
+    ):
+        """
+        Seleciona o nó Headscale mais preciso para o container:
+        1) Identidade forte: node_key, machine_key ou tailscale_ip
+        2) Hostname único determinístico (<nome>-<ctid>-<env>)
+        3) Fallback por nome/given_name priorizando nós online (evita associar nós offline órfãos)
+        """
+        if not api_nodes:
+            return None
+
+        target_ip = (node_dto.tailscale_ip or "").split()[0].strip() if node_dto.tailscale_ip else ""
+
+        # 1. Strong identity match (node_key / machine_key / IP)
+        for n in api_nodes:
+            if node_dto.node_key and getattr(n, "node_key", None) == node_dto.node_key:
+                return n
+            if node_dto.machine_id and getattr(n, "machine_key", None) == node_dto.machine_id:
+                return n
+            ip_list = getattr(n, "ip_addresses", None) or []
+            if target_ip and target_ip in ip_list:
+                return n
+
+        # 2. Unique deterministic Headscale hostname match (prefer online)
+        unique_matches = [
+            n
+            for n in api_nodes
+            if (getattr(n, "name", "") or "").lower() == unique_hostname.lower()
+            or (getattr(n, "given_name", "") or "").lower() == unique_hostname.lower()
+        ]
+        if unique_matches:
+            online_match = next((n for n in unique_matches if getattr(n, "online", False)), None)
+            return online_match or unique_matches[0]
+
+        # 3. Legacy name/given_name match (prefer online)
+        name_targets = {container.name.lower(), friendly_hostname.lower()}
+        name_matches = [
+            n
+            for n in api_nodes
+            if (getattr(n, "name", "") or "").lower() in name_targets
+            or (getattr(n, "given_name", "") or "").lower() in name_targets
+        ]
+        if name_matches:
+            online_match = next((n for n in name_matches if getattr(n, "online", False)), None)
+            return online_match or name_matches[0]
+
+        if len(api_nodes) == 1:
+            return api_nodes[0]
+
+        return None
