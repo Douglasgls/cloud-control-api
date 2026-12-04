@@ -10,6 +10,7 @@ from app.models.connection import Connection
 from app.models.connection_status import ConnectionStatus
 from app.repositories.headscale_node_repository import HeadscaleNodeRepository
 from app.services.connection_cleanup_service import ConnectionCleanupService
+from app.services.headscale.garbage_collector_service import HeadscaleGarbageCollectorService
 from app.services.headscale.headscale_state_sync_service import HeadscaleStateSyncService
 from app.services.headscale.node_service import HeadscaleNodeService
 from app.services.headscale.user_service import HeadscaleUserService
@@ -117,3 +118,9 @@ async def sync_headscale_state_cron(ctx: dict[str, Any]) -> None:
     """Cron periódico de reconciliação de estado entre PostgreSQL e Headscale."""
     with SessionLocal() as db:
         await HeadscaleStateSyncService(db).sync()
+
+
+async def garbage_collect_headscale_cron(ctx: dict[str, Any]) -> dict[str, int | bool]:
+    """Cron periódico de garbage collection de usuários/nós órfãos no Headscale e no banco."""
+    with SessionLocal() as db:
+        return HeadscaleGarbageCollectorService(db).collect()

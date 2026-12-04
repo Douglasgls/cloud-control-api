@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     headscale_api_key: str = ""
     headscale_timeout: int = 10
     headscale_sync_interval: int = 30
+    headscale_gc_grace_minutes: int = 10
 
     # Redis & Cache Settings (Rate Limit, JWT Blacklist, Agent Presence)
     redis_url: str = ""
