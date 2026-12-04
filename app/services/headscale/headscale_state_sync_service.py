@@ -114,6 +114,7 @@ class HeadscaleStateSyncService:
             mkey = getattr(api_node, "machineKey", None) or getattr(api_node, "machine_key", None)
             nkey = getattr(api_node, "nodeKey", None) or getattr(api_node, "node_key", None)
             given_name = getattr(api_node, "givenName", None) or getattr(api_node, "given_name", None) or api_node.name
+            logical_hostname = api_node.name or given_name
             ip_addresses = getattr(api_node, "ipAddresses", None) or getattr(api_node, "ip_addresses", [])
             last_seen_dt = parse_datetime(getattr(api_node, "lastSeen", None) or getattr(api_node, "last_seen", None))
             expiry_dt = parse_datetime(getattr(api_node, "expiry", None))
@@ -140,7 +141,8 @@ class HeadscaleStateSyncService:
                 changed = (
                     db_node.online != is_online
                     or db_node.tailscale_ip != tailscale_ip
-                    or db_node.hostname != given_name
+                    or db_node.hostname != logical_hostname
+                    or db_node.given_name != given_name
                     or db_node.registered != is_registered
                     or db_last_seen != last_seen_dt
                 )
@@ -148,7 +150,8 @@ class HeadscaleStateSyncService:
                     only_online_changed = (
                         db_node.online != is_online
                         and db_node.tailscale_ip == tailscale_ip
-                        and db_node.hostname == given_name
+                        and db_node.hostname == logical_hostname
+                        and db_node.given_name == given_name
                         and db_node.registered == is_registered
                     )
                     action = "NODE_STATUS_CHANGED" if only_online_changed else "NODE_UPDATED"
@@ -157,7 +160,7 @@ class HeadscaleStateSyncService:
                         db_node,
                         machine_key=mkey,
                         node_key=nkey,
-                        hostname=given_name,
+                        hostname=logical_hostname,
                         given_name=given_name,
                         tailscale_ip=tailscale_ip,
                         online=is_online,
@@ -187,7 +190,7 @@ class HeadscaleStateSyncService:
                         headscale_user_id=db_user.id,
                         machine_key=mkey,
                         node_key=nkey,
-                        hostname=given_name,
+                        hostname=logical_hostname,
                         given_name=given_name,
                         tailscale_ip=tailscale_ip,
                         online=is_online,

@@ -18,6 +18,7 @@ from app.services.headscale.provisioning_decision_service import (
     ProvisioningDecisionService,
 )
 from app.services.headscale.provisioning_service import HeadscaleProvisioningService
+from app.services.network_endpoint_sync_service import build_unique_headscale_hostname
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,13 @@ class ProvisioningOrchestrator:
             logger.info(f"[ORCHESTRATOR] Container '{container.id}' ({container.name}) decision evaluated: {decision.value}")
 
             if decision == ProvisioningDecision.RESET_AND_PROVISION:
+                try:
+                    self.provisioning_service.remove_container(container.id)
+                except Exception as exc:
+                    logger.warning(
+                        f"[ORCHESTRATOR] Failed to remove stale Headscale node for container '{container.id}' "
+                        f"before reprovisioning: {exc}"
+                    )
                 container.provisioning_status = ProvisioningStatus.PENDING
                 self.db.commit()
                 active_key = None
@@ -107,10 +115,16 @@ class ProvisioningOrchestrator:
 
                 if is_agent_online:
                     logger.info(f"[ORCHESTRATOR] Agent online. Dispatching 'container.provision' event for container '{container.id}'")
+                    tailscale_hostname = build_unique_headscale_hostname(
+                        container.name,
+                        environment.id,
+                        container.container_number,
+                    )
                     payload = {
                         "published_container_id": container.id,
                         "api_local_container_id": container.api_local_container_id,
                         "container_number": container.container_number,
+                        "tailscale_hostname": tailscale_hostname,
                         "preauth_key": active_key.key_name,
                         "headscale_url": self.settings.effective_headscale_public_url,
                         "headscale_user": db_user.name,

@@ -21,6 +21,60 @@ def sanitize_hostname(name: str) -> str:
     return s or "container"
 
 
+def build_unique_headscale_hostname(
+    container_name: str,
+    environment_id: str,
+    container_number: int | None = None,
+) -> str:
+    """
+    Gera um hostname globalmente único (RFC 1123, <= 63 chars) para registro no Headscale,
+    evitando colisões globais de givenName (-1, -2) entre ambientes distintos.
+    Ex.: 'arquivos' + CTID 105 + env '55feda39-...' -> 'arquivos-105-55feda'.
+    """
+    base = sanitize_hostname(container_name)
+    short_env = re.sub(r"[^a-z0-9]", "", (environment_id or "").lower())[:6] or "env"
+    suffix = f"{container_number}-{short_env}" if container_number is not None else short_env
+    max_base_len = max(1, 63 - len(suffix) - 1)
+    trimmed_base = base[:max_base_len].rstrip("-") or "ct"
+    return f"{trimmed_base}-{suffix}"
+
+
+def _resolve_friendly_hostname(
+    container_dto: PublishedContainerSnapshotDTO,
+    environment_id: str | None = None,
+) -> str:
+    """
+    Resolve o hostname amigável para o catálogo .interno sem propagar sufixos
+    incrementais do Headscale (-1, -2) nem o identificador único do Headscale.
+    """
+    name_slug = sanitize_hostname(container_dto.name) if container_dto.name else ""
+
+    if container_dto.hostname:
+        provided = sanitize_hostname(container_dto.hostname)
+        if name_slug:
+            # Se o hostname veio com sufixo de colisão do Headscale (<nome>-1, <nome>-2)
+            # ou com o formato único (<nome>-<ctid>-<env>), preserva o nome amigável.
+            if re.fullmatch(rf"{re.escape(name_slug)}-\d+", provided):
+                return name_slug
+            if environment_id:
+                unique_hs = build_unique_headscale_hostname(
+                    container_dto.name,
+                    environment_id,
+                    container_dto.container_number,
+                )
+                if provided == unique_hs:
+                    return name_slug
+        return provided
+
+    if name_slug:
+        return name_slug
+
+    if container_dto.tailscale and container_dto.tailscale.hostname:
+        return sanitize_hostname(container_dto.tailscale.hostname)
+
+    return "container"
+
+
 def derive_dns_name(hostname: str) -> str:
     """Derives standard logical FQDN for the platform namespace."""
     return f"{hostname}.interno"
@@ -35,15 +89,15 @@ class NetworkEndpointSyncService:
         self,
         published_container_id: str,
         container_dto: PublishedContainerSnapshotDTO,
+        *,
+        environment_id: str | None = None,
+        friendly_hostname_override: str | None = None,
     ) -> NetworkEndpoint | None:
-        # Determine hostname
-        raw_hostname = container_dto.hostname
-        if not raw_hostname and container_dto.tailscale and container_dto.tailscale.hostname:
-            raw_hostname = container_dto.tailscale.hostname
-        if not raw_hostname:
-            raw_hostname = container_dto.name
-
-        hostname = sanitize_hostname(raw_hostname)
+        # Resolve friendly hostname (immune to Headscale -1/-2 collision suffixes)
+        if friendly_hostname_override:
+            hostname = sanitize_hostname(friendly_hostname_override)
+        else:
+            hostname = _resolve_friendly_hostname(container_dto, environment_id=environment_id)
         expected_dns_name = derive_dns_name(hostname)
 
         # Validate dns_name
