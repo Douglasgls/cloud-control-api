@@ -6,6 +6,7 @@ from app.worker.tasks import (
     cleanup_expired_connections_cron,
     cleanup_headscale_environment,
     expire_connection_job,
+    garbage_collect_headscale_cron,
     sync_headscale_state_cron,
 )
 
@@ -26,6 +27,7 @@ class WorkerSettings:
     cron_jobs = [
         cron(cleanup_expired_connections_cron, minute=set(range(0, 60, 3)), second=0),
         cron(sync_headscale_state_cron, second=0),
+        cron(garbage_collect_headscale_cron, minute={0, 15, 30, 45}, second=30),
     ]
     redis_settings = _get_worker_redis_settings()
     max_tries = get_settings().arq_max_tries

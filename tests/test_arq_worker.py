@@ -87,7 +87,7 @@ def test_worker_settings_registers_functions_and_crons():
     func_names = {fn.__name__ for fn in WorkerSettings.functions}
     assert "cleanup_headscale_environment" in func_names
     assert "expire_connection_job" in func_names
-    assert len(WorkerSettings.cron_jobs) == 2
+    assert len(WorkerSettings.cron_jobs) == 3
 
 
 # ------------------------------------------------------------------------------
