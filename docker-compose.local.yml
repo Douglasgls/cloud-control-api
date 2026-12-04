@@ -20,6 +20,20 @@ services:
     networks:
       - local_cloud_net
 
+  # 1.5 Cache & Estado Efêmero (Redis 7)
+  redis:
+    image: redis:7-alpine
+    container_name: local_cloud_redis
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - local_cloud_net
+
   # 2. Servidor de VPN e Coordenação Headscale
   headscale:
     image: headscale/headscale:latest
@@ -44,6 +58,7 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql://admin:admin@db:5432/cloud_control_api
+      REDIS_URL: redis://redis:6379/0
       JWT_SECRET_KEY: local-dev-secret-key-32-chars-minimum!
       JWT_ALGORITHM: HS256
       JWT_ACCESS_TOKEN_EXPIRE_MINUTES: 120
@@ -56,6 +71,8 @@ services:
       - "8000:8000"
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       headscale:
         condition: service_started

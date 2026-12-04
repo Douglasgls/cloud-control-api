@@ -13,8 +13,11 @@ services:
     environment:
       # Sobrescreve o host do banco caso use o serviço interno 'db'
       - DATABASE_URL=postgresql://admin:admin@db:5432/cloud_control_api
+      - REDIS_URL=redis://redis:6379/0
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - cloud_network
@@ -35,6 +38,19 @@ services:
       test: ["CMD-SHELL", "pg_isready -U admin -d cloud_control_api"]
       interval: 5s
       timeout: 5s
+      retries: 5
+    networks:
+      - cloud_network
+
+  redis:
+    image: redis:7-alpine
+    container_name: cloud_control_redis
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
       retries: 5
     networks:
       - cloud_network

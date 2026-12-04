@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import jwt
 
@@ -11,7 +12,7 @@ def create_access_token(*, subject: str) -> str:
         minutes=settings.jwt_access_token_expire_minutes
     )
     return jwt.encode(
-        {"sub": subject, "exp": expires_at, "type": "user"},
+        {"sub": subject, "exp": expires_at, "type": "user", "jti": str(uuid4())},
         settings.jwt_secret_key,
         algorithm=settings.jwt_algorithm,
     )
@@ -30,6 +31,7 @@ def create_agent_access_token(*, environment_id: str, user_id: int) -> str:
             "user_id": user_id,
             "exp": expires_at,
             "type": "agent",
+            "jti": str(uuid4()),
         },
         settings.jwt_secret_key,
         algorithm=settings.jwt_algorithm,

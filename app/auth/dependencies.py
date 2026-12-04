@@ -5,6 +5,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.auth.blacklist import JWTBlacklistService
 from app.auth.jwt import decode_access_token
 from app.auth.schemas import AgentTokenPayload, TokenPayload
 from app.db.database import get_db
@@ -29,6 +30,8 @@ def get_current_user(
         payload = TokenPayload.model_validate(decode_access_token(credentials.credentials))
         if payload.type != "user":
             raise ValueError("Token não é de usuário")
+        if JWTBlacklistService().is_revoked(payload.jti):
+            raise ValueError("Token revogado")
         user_id = int(payload.sub)
     except (jwt.InvalidTokenError, ValueError):
         raise unauthorized
@@ -52,6 +55,8 @@ def get_current_user_optional(
         payload = TokenPayload.model_validate(decode_access_token(credentials.credentials))
         if payload.type != "user":
             return None
+        if JWTBlacklistService().is_revoked(payload.jti):
+            return None
         user_id = int(payload.sub)
         return UserRepository(db).get_by_id(user_id)
     except Exception:
@@ -72,6 +77,8 @@ def get_current_agent(
         payload = AgentTokenPayload.model_validate(decode_access_token(credentials.credentials))
         if payload.type != "agent" or payload.sub != "environment":
             raise ValueError("Token não é de agent")
+        if JWTBlacklistService().is_revoked(payload.jti):
+            raise ValueError("Token revogado")
     except (jwt.InvalidTokenError, ValueError):
         raise unauthorized
 
