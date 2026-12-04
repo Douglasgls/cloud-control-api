@@ -55,6 +55,27 @@ services:
     networks:
       - cloud_network
 
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cloud_control_worker
+    restart: unless-stopped
+    entrypoint: []
+    command: ["arq", "app.worker.settings.WorkerSettings"]
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=postgresql://admin:admin@db:5432/cloud_control_api
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - cloud_network
+
 volumes:
   postgres_data:
 

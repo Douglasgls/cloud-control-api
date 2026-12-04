@@ -13,6 +13,7 @@ from app.services.connection_response_builder import ConnectionResponseBuilder
 from app.services.container_access_authorization_service import (
     ContainerAccessAuthorizationService,
 )
+from app.worker.queue import TaskQueueService
 
 
 class ClientConnectionService:
@@ -39,6 +40,13 @@ class ClientConnectionService:
 
         if validation_result.allowed:
             connection, preauth_key = self.provision_service.provision(context)
+            if connection is not None and connection.expires_at is not None:
+                TaskQueueService().enqueue_sync(
+                    "expire_connection_job",
+                    connection.id,
+                    defer_until=connection.expires_at,
+                    job_id=f"expire-conn:{connection.id}",
+                )
 
         self.audit_service.record_attempt(
             result=validation_result,

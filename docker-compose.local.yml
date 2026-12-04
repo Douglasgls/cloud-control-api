@@ -79,6 +79,36 @@ services:
     networks:
       - local_cloud_net
 
+  # 3.5 Worker Assíncrono (ARQ)
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: local_cloud_worker
+    restart: unless-stopped
+    entrypoint: []
+    command: ["arq", "app.worker.settings.WorkerSettings"]
+    environment:
+      DATABASE_URL: postgresql://admin:admin@db:5432/cloud_control_api
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET_KEY: local-dev-secret-key-32-chars-minimum!
+      JWT_ALGORITHM: HS256
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: 120
+      HEADSCALE_URL: http://headscale:8080
+      HEADSCALE_PUBLIC_URL: https://${LOCAL_IP:-192.168.0.181}:8443
+      HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:-}
+      HEADSCALE_TIMEOUT: 10
+      HEADSCALE_SYNC_INTERVAL: 15
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      headscale:
+        condition: service_started
+    networks:
+      - local_cloud_net
+
   # 4. Proxy Reverso Caddy com HTTPS local automático
   caddy:
     image: caddy:2-alpine
