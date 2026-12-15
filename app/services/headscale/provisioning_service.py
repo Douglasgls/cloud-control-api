@@ -81,6 +81,7 @@ class HeadscaleProvisioningService:
         reusable: bool = False,
         ephemeral: bool = False,
         expiration: Optional[datetime] = None,
+        acl_tags: Optional[list[str]] = None,
     ) -> DbHeadscalePreAuthKey:
         logger.info(f"Ensuring PreAuthKey exists for container '{published_container_id}' in environment '{environment_id}'")
         
@@ -115,6 +116,7 @@ class HeadscaleProvisioningService:
             reusable=reusable,
             ephemeral=ephemeral,
             expiration=expiration,
+            acl_tags=acl_tags,
         )
         return db_key
 
@@ -126,6 +128,7 @@ class HeadscaleProvisioningService:
         reusable: bool = False,
         ephemeral: bool = False,
         expiration: Optional[datetime] = None,
+        acl_tags: Optional[list[str]] = None,
     ) -> DbHeadscalePreAuthKey:
         db_user = self.ensure_environment_user(environment_id, f"env_{environment_id}")
         if expiration is None:
@@ -137,6 +140,7 @@ class HeadscaleProvisioningService:
             reusable=reusable,
             ephemeral=ephemeral,
             expiration=expiration,
+            acl_tags=acl_tags,
         )
 
 

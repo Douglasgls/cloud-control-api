@@ -40,18 +40,25 @@ class HeadscalePreAuthKeyService:
         reusable: bool = False,
         ephemeral: bool = False,
         expiration: Optional[datetime] = None,
+        acl_tags: Optional[list[str]] = None,
     ) -> DbHeadscalePreAuthKey:
         user_repo = HeadscaleUserRepository(self.db)
         db_user = user_repo.get_by_id(headscale_user_db_id)
         user_identifier = db_user.headscale_user_id if db_user and db_user.headscale_user_id else user_name
 
-        logger.info(f"Generating PreAuthKey in Headscale for user '{user_name}' (identifier: {user_identifier}, reusable={reusable}, ephemeral={ephemeral})")
-        dto = self.client.create_preauth_key(
-            user=user_identifier,
-            reusable=reusable,
-            ephemeral=ephemeral,
-            expiration=expiration,
+        logger.info(
+            f"Generating PreAuthKey in Headscale for user '{user_name}' "
+            f"(identifier: {user_identifier}, reusable={reusable}, ephemeral={ephemeral}, acl_tags={acl_tags})"
         )
+        create_kwargs = {
+            "user": user_identifier,
+            "reusable": reusable,
+            "ephemeral": ephemeral,
+            "expiration": expiration,
+        }
+        if acl_tags:
+            create_kwargs["acl_tags"] = acl_tags
+        dto = self.client.create_preauth_key(**create_kwargs)
         
         # Mask the generated key for logs
         key_snippet = dto.key[:8] + "..." if len(dto.key) > 8 else "..."

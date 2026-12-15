@@ -8,6 +8,7 @@ from app.models.connection import Connection
 from app.models.connection_status import ConnectionStatus
 from app.models.headscale_preauth_key import HeadscalePreAuthKey
 from app.repositories.connection_repository import ConnectionRepository
+from app.services.headscale.policy_service import HeadscalePolicyService, client_acl_tag
 from app.services.headscale.provisioning_service import HeadscaleProvisioningService
 
 from datetime import datetime, timedelta, timezone
@@ -49,12 +50,14 @@ class ConnectionProvisionService:
             if prev.status == ConnectionStatus.PENDING:
                 prev.status = ConnectionStatus.EXPIRED
 
-        # 1 & 2: Guarantee Headscale user & request brand new PreAuthKey
+        # 1 & 2: Sync granular ACL policy and request brand new tagged PreAuthKey
+        HeadscalePolicyService(self.db).sync_policy()
         preauth_key = self.provisioning_service.create_preauth_key(
             environment_id=context.environment.id,
             published_container_id=context.published_container.id,
             reusable=False,
             ephemeral=False,
+            acl_tags=[client_acl_tag(context.published_container.id)],
         )
 
         # Set connection expiration (5 minutes default TTL for handshake completion)
