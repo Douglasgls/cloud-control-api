@@ -7,6 +7,7 @@ from app.worker.tasks import (
     cleanup_headscale_environment,
     expire_connection_job,
     garbage_collect_headscale_cron,
+    revoke_token_sessions_job,
 )
 
 
@@ -22,6 +23,7 @@ class WorkerSettings:
     functions = [
         cleanup_headscale_environment,
         expire_connection_job,
+        revoke_token_sessions_job,
     ]
     # Nota: HeadscaleStateSyncService roda exclusivamente na API (app/main.py) pois
     # precisa do connection_manager em memória para enviar eventos WebSocket aos agentes.

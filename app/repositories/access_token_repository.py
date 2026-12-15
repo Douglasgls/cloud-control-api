@@ -14,6 +14,13 @@ class AccessTokenRepository:
             select(AccessToken).where(AccessToken.token_hash == token_hash)
         )
 
+    def list_by_container(self, published_container_id: str) -> list[AccessToken]:
+        return list(
+            self.db.scalars(
+                select(AccessToken).where(AccessToken.published_container_id == published_container_id)
+            ).all()
+        )
+
     def create(
         self,
         *,
