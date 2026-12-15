@@ -10,7 +10,7 @@ Este documento registra as melhorias de segurança implementadas na **`cloud_con
 | :--- | :--- | :--- |
 | `feat/ws-authorization-bearer-header` | `WSS /api/ws/agent` agora aceita o JWT do agente no header HTTP `Authorization: Bearer <token>`. Mantém fallback temporário para `?token=` com `WARNING` de depreciação. | **Zero downtime** — agentes antigos continuam conectando até migrarem para o header. |
 | `fix/require-auth-network-endpoints` | `GET /api/network/endpoints` passou a exigir autenticação (`401` sem credencial) e isolar escopo: JWT de usuário (ambientes do usuário), JWT de agente (ambiente do agente) ou `AccessToken` de cliente (`X-Access-Token` ou `Authorization: Bearer`, retornando **somente** o container autorizado). | **Breaking change** para o `cloud-client` se ele ainda chamar `/api/network/endpoints` sem header. |
-| `feat/headscale-granular-acls` | Ativado `policy.mode: database` no Headscale (`config.prod.yaml` / `config.yaml`). Criado `HeadscalePolicyService` que gera política **default-deny** por container (`tag:client-<id>` → `tag:ct-<id>:<portas_publicadas>`) via `PUT /api/v1/policy` e emite `PreAuthKeys` já marcadas com `aclTags`. | Isola tráfego lateral dentro do mesmo ambiente (`env_<uuid>`): um cliente autorizado para o FileGator (`:8080`) não alcança PostgreSQL (`:5432`) nem SSH (`:22`) de outro container. |
+| `feat/headscale-granular-acls` | Ativado `policy.mode: database` no Headscale (`config.prod.yaml` / `config.yaml`). Criado `HeadscalePolicyService` que gera política **default-deny** isolada por container (`tag:client-<id>` → `tag:ct-<id>:*`) via `PUT /api/v1/policy` e emite `PreAuthKeys` já marcadas com `aclTags`. | Isola tráfego lateral entre containers no mesmo ambiente (`env_<uuid>`): o cliente do FileGator acessa qualquer porta do FileGator (ex.: `8080`, `8979`), mas não alcança nenhum outro container (ex.: PostgreSQL) nem outros nós. |
 | `fix/dns-name-collision-and-headscale-hostname` | Envia `tailscale_hostname` globalmente único (`<nome>-<ctid>-<short_env>`) no evento `container.provision`, limpa nós antigos em `RESET_AND_PROVISION` e mantém `<nome>.interno` amigável no catálogo. | Retrocompatível; elimina sufixos `-1`/`-2` quando o agente adota `tailscale_hostname`. |
 | `feat/headscale-orphan-garbage-collector` | Cron periódico a cada 15 min no Worker ARQ (`cloud_prod_worker`) removendo usuários `env_*` órfãos, nós offline sem container/conexão após 10 min e registros fantasma no PostgreSQL. | Automático após deploy via CD. |
 
@@ -80,8 +80,8 @@ Este documento registra as melhorias de segurança implementadas na **`cloud_con
 * **Motivo:** versões anteriores a `1.106` (ex.: `1.98.9`, Cap `138`) não suportam o handshake híbrido pós-quântico `ML-KEM-768` (1.348 bytes) e entram em deadlock com containers LXC na `1.106.4` quando o Headscale anuncia `Cap: 152`.
 * **O que fazer:** atualizar os binários embutidos (`tailscale` / `tailscaled`) do `cloud-client` para a mesma versão pinada no `proxmox-manager-api` (`1.106.4+`).
 
-### 3.3 Sobre ACLs granulares no cliente
-* Nenhuma mudança de comando é necessária no `tailscale up` do `cloud-client`: a `preauth_key` retornada em `POST /api/client/connect` já vem vinculada no Headscale à tag `tag:client-<short_id>`, restringindo o cliente apenas ao container e às portas publicadas.
+### 3.3 Sobre ACLs por container no cliente
+* Nenhuma mudança de comando é necessária no `tailscale up` do `cloud-client`: a `preauth_key` retornada em `POST /api/client/connect` já vem vinculada no Headscale à tag `tag:client-<short_id>`, liberando todas as portas do próprio container (`tag:ct-<short_id>:*`) e bloqueando acesso a qualquer outro container do ambiente.
 
 ---
 
@@ -97,5 +97,6 @@ Este documento registra as melhorias de segurança implementadas na **`cloud_con
    docker exec cloud_prod_headscale headscale policy get
    ```
 3. Reprovisionar/reconectar um container e um cliente e validar que:
-   * O acesso à porta publicada (ex.: `http://arquivos.interno:8080`) funciona normalmente via P2P.
-   * O acesso a uma porta não publicada (ex.: `:22` ou `:5432` de outro container no mesmo ambiente) é bloqueado pela ACL do Headscale.
+   * O acesso a qualquer porta do próprio container autorizado (ex.: `8080` ou proxy adicional em `8979`) funciona normalmente via P2P.
+   * O acesso a qualquer outro container no mesmo ambiente (ex.: PostgreSQL `100.64.0.x:5432`) é bloqueado pela ACL do Headscale.
+

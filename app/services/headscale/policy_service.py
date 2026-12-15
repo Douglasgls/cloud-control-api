@@ -32,14 +32,14 @@ def client_acl_tag(published_container_id: str) -> str:
 
 class HeadscalePolicyService:
     """
-    Constrói e sincroniza políticas ACL granulares (origem -> destino:porta) no Headscale
+    Constrói e sincroniza políticas ACL de isolamento por container no Headscale
     usando `policy.mode: database` (`PUT /api/v1/policy`).
 
-    Modelo de menor privilégio (default-deny):
+    Modelo de isolamento estrito por container (default-deny):
     - Cada container recebe a tag `tag:ct-<id>` e seus clientes autorizados `tag:client-<id>`.
-    - Uma regra `accept` só é gerada para as portas explicitamente publicadas e habilitadas
-      no `NetworkEndpoint` do container (ex.: `tag:client-abc` -> `tag:ct-abc:8080`).
-    - Comunicação lateral para outros containers ou outras portas do mesmo ambiente fica bloqueada.
+    - A regra `accept` libera `tag:client-<id>` -> `tag:ct-<id>:*` (todas as portas do próprio
+      container autorizado, permitindo adicionar proxies/portas no cliente sem bloqueio).
+    - Comunicação lateral para qualquer outro container ou nó do mesmo ambiente é negada por padrão.
     """
 
     def __init__(self, db: Session, client: Optional[IHeadscaleClient] = None) -> None:
@@ -55,14 +55,8 @@ class HeadscalePolicyService:
             )
 
     def build_policy(self) -> dict[str, Any]:
-        """Monta o documento HuJSON/JSON de política ACL a partir do estado atual no PostgreSQL."""
-        stmt = (
-            select(PublishedContainer)
-            .options(
-                joinedload(PublishedContainer.network_endpoint).joinedload(NetworkEndpoint.ports),
-            )
-        )
-        containers = list(self.db.scalars(stmt).unique().all())
+        """Monta o documento HuJSON/JSON de política ACL isolado por container."""
+        containers = list(self.db.scalars(select(PublishedContainer)).all())
 
         hs_users_by_env = {
             u.environment_id: u.name
@@ -81,19 +75,11 @@ class HeadscalePolicyService:
             tag_owners[ct_tag] = [owner_ref]
             tag_owners[cli_tag] = [owner_ref]
 
-            endpoint = ct.network_endpoint
-            if not endpoint or not endpoint.ports:
-                continue
-
-            enabled_ports = sorted({p.port for p in endpoint.ports if p.enabled and p.port > 0})
-            if not enabled_ports:
-                continue
-
             acls.append(
                 {
                     "action": "accept",
                     "src": [cli_tag],
-                    "dst": [f"{ct_tag}:{port}" for port in enabled_ports],
+                    "dst": [f"{ct_tag}:*"],
                 }
             )
 
@@ -122,3 +108,4 @@ class HeadscalePolicyService:
         except Exception as exc:
             logger.warning("[HEADSCALE_ACL] Failed to push ACL policy to Headscale: %s", exc)
             return {"synced": False, "rules": len(policy["acls"]), "error": str(exc), "policy": policy}
+
