@@ -10,6 +10,7 @@ from app.auth.blacklist import JWTBlacklistService
 from app.auth.dependencies import optional_bearer_scheme
 from app.auth.jwt import decode_access_token
 from app.auth.schemas import AgentTokenPayload, TokenPayload
+from app.core.rate_limit import client_rate_limit
 from app.db.database import get_db
 from app.dtos.network_catalog import NetworkCatalogResponseDTO
 from app.repositories.environment_repository import EnvironmentRepository
@@ -45,6 +46,7 @@ def _resolve_valid_access_token(db: Session, raw_token: str):
         "Exige autenticação via JWT (usuário ou agente) ou AccessToken do cliente "
         "(`X-Access-Token` ou `Authorization: Bearer`) e retorna somente os endpoints autorizados."
     ),
+    dependencies=[Depends(client_rate_limit)],
 )
 def get_network_endpoints(
     db: DBSession,

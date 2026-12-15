@@ -47,10 +47,14 @@ class EventHandler:
         if message.type == "event.publish":
             try:
                 EventPublishDTO.model_validate(message.payload)
-                print(f"\n[EVENT RECEBIDO] Evento: {message.payload.get('event')} | Recurso: {message.payload.get('resource')} | Metadata: {message.payload.get('metadata')}")
-                print(f"Dados do evento: {message.model_dump_json()}\n")
+                logger.info(
+                    "[EVENT] Received event.publish (event=%s, resource=%s, env=%s)",
+                    message.payload.get("event"),
+                    message.payload.get("resource"),
+                    connection.environment_id,
+                )
             except Exception as e:
-                logger.error(f"Payload validation failed for event.publish: {e}")
+                logger.error("Payload validation failed for event.publish: %s", e)
                 error_response = WebSocketError(
                     request_id=req_id,
                     origin="cloud",
@@ -63,8 +67,7 @@ class EventHandler:
                 await connection.websocket.send_text(error_response.model_dump_json())
                 return
         elif message.type == "environment.changed":
-            print(f"\n[EVENT RECEBIDO] Evento: environment.changed")
-            print(f"Dados do evento: {message.model_dump_json()}\n")
+            logger.info("[EVENT] Received environment.changed (env=%s)", connection.environment_id)
 
         # 4. Respond ACK immediately
         ack = WebSocketResponse(
