@@ -1,7 +1,7 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketException, status
+from fastapi import APIRouter, Depends, WebSocket, WebSocketException, status
 import jwt
 from jwt.exceptions import InvalidTokenError
 
@@ -38,32 +38,25 @@ dispatcher.register("node.sync.request", NodeSyncHandler.handle)
 
 async def get_token(
     websocket: WebSocket,
-    token: Annotated[str | None, Query()] = None,
 ) -> str:
     """
-    Extrai o JWT do agente priorizando o header `Authorization: Bearer <token>`
-    para evitar exposição de credenciais na query string (logs de proxy/servidor).
-    Mantém fallback temporário via query `?token=` com aviso de depreciação para
-    compatibilidade com agentes ainda não atualizados.
+    Extrai o JWT do agente exclusivamente pelo header `Authorization: Bearer <token>`,
+    impedindo exposição de credenciais na query string (`?token=`).
     """
     auth_header = websocket.headers.get("authorization")
-    if auth_header is not None:
-        scheme, _, credentials = auth_header.strip().partition(" ")
-        if scheme.lower() != "bearer" or not credentials.strip():
-            raise WebSocketException(
-                code=status.WS_1008_POLICY_VIOLATION,
-                reason="Invalid Authorization header",
-            )
-        return credentials.strip()
-
-    if token:
-        logger.warning(
-            "[WS AUTH] Agent connected using deprecated '?token=' query parameter. "
-            "Migrate agent to send 'Authorization: Bearer <token>' header."
+    if auth_header is None:
+        raise WebSocketException(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="Missing Authorization header",
         )
-        return token
 
-    raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason="Missing token")
+    scheme, _, credentials = auth_header.strip().partition(" ")
+    if scheme.lower() != "bearer" or not credentials.strip():
+        raise WebSocketException(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="Invalid Authorization header",
+        )
+    return credentials.strip()
 
 
 @router.websocket("/agent")

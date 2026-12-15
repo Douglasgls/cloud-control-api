@@ -17,36 +17,31 @@ def _fake_ws(headers: dict[str, str] | None = None):
 
 def test_get_token_extracts_bearer_header():
     ws = _fake_ws({"authorization": "Bearer my-jwt-token"})
-    result = asyncio.run(get_token(ws, token=None))
+    result = asyncio.run(get_token(ws))
     assert result == "my-jwt-token"
-
-
-def test_get_token_prefers_header_over_query():
-    ws = _fake_ws({"authorization": "Bearer header-jwt"})
-    result = asyncio.run(get_token(ws, token="query-jwt"))
-    assert result == "header-jwt"
 
 
 def test_get_token_rejects_malformed_authorization_header():
     ws = _fake_ws({"authorization": "Basic abc123"})
     with pytest.raises(WebSocketException) as exc:
-        asyncio.run(get_token(ws, token="fallback-should-not-bypass"))
+        asyncio.run(get_token(ws))
     assert exc.value.code == status.WS_1008_POLICY_VIOLATION
-
-
-def test_get_token_allows_deprecated_query_fallback_with_warning(caplog):
-    ws = _fake_ws({})
-    with caplog.at_level("WARNING"):
-        result = asyncio.run(get_token(ws, token="legacy-query-jwt"))
-    assert result == "legacy-query-jwt"
-    assert "deprecated '?token='" in caplog.text
 
 
 def test_get_token_rejects_missing_credentials():
     ws = _fake_ws({})
     with pytest.raises(WebSocketException) as exc:
-        asyncio.run(get_token(ws, token=None))
+        asyncio.run(get_token(ws))
     assert exc.value.code == status.WS_1008_POLICY_VIOLATION
+
+
+def test_websocket_agent_endpoint_rejects_query_token_without_header():
+    agent_jwt = create_agent_access_token(environment_id="env-ws-1", user_id=42)
+
+    with TestClient(app) as client:
+        with pytest.raises(Exception):
+            with client.websocket_connect(f"/api/ws/agent?token={agent_jwt}"):
+                pass
 
 
 def test_websocket_agent_endpoint_accepts_authorization_bearer_header():
