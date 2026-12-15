@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.dtos.environment_sync import PublishedAccessTokenSnapshotDTO
 from app.models.access_token import AccessToken
 from app.repositories.access_token_repository import AccessTokenRepository
+from app.services.session_revocation_service import SessionRevocationService
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,27 @@ class AccessTokenSyncService:
 
     def sync_tokens(self, published_container_id: str, tokens_dto: list[PublishedAccessTokenSnapshotDTO]) -> list[AccessToken]:
         synced_tokens = []
+        incoming_hashes = {dto.token_hash for dto in tokens_dto}
+        revocation_service = SessionRevocationService(self.db)
+
+        # Tokens que existiam para este container e sumiram do snapshot (removidos no agente)
+        existing_container_tokens = self.repository.list_by_container(published_container_id)
+        now_utc = datetime.now(timezone.utc)
+        for old_token in existing_container_tokens:
+            if old_token.token_hash not in incoming_hashes and (old_token.active or old_token.revoked_at is None):
+                self.repository.update(
+                    old_token,
+                    api_local_token_id=old_token.api_local_token_id,
+                    expires_at=old_token.expires_at,
+                    active=False,
+                    revoked_at=old_token.revoked_at or now_utc,
+                    description=old_token.description,
+                )
+                revocation_service.revoke_sessions_for_access_token(
+                    old_token.id,
+                    reason="token_deleted_from_agent",
+                    commit=False,
+                )
 
         for token_dto in tokens_dto:
             existing = self.repository.get_by_hash(token_dto.token_hash)
@@ -80,7 +102,14 @@ class AccessTokenSyncService:
                     logger.info(f"Access token {hash_prefix} updated for container ID: {published_container_id}")
                 else:
                     logger.debug(f"Access token {hash_prefix} synchronized (no changes) for container ID: {published_container_id}")
-                
+
+                if not existing.active or existing.revoked_at is not None:
+                    revocation_service.revoke_sessions_for_access_token(
+                        existing.id,
+                        reason="token_revoked",
+                        commit=False,
+                    )
+
                 synced_tokens.append(existing)
             else:
                 new_token = self.repository.create(

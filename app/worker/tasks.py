@@ -14,6 +14,7 @@ from app.services.headscale.garbage_collector_service import HeadscaleGarbageCol
 from app.services.headscale.headscale_state_sync_service import HeadscaleStateSyncService
 from app.services.headscale.node_service import HeadscaleNodeService
 from app.services.headscale.user_service import HeadscaleUserService
+from app.services.session_revocation_service import SessionRevocationService
 
 logger = logging.getLogger(__name__)
 
@@ -107,10 +108,38 @@ async def expire_connection_job(
     return {"status": "expired", "connection_id": connection_id}
 
 
+async def revoke_token_sessions_job(
+    ctx: dict[str, Any],
+    access_token_id: int,
+    reason: str = "token_expired",
+) -> dict[str, Any]:
+    """
+    Delayed job (ou disparo explícito) para encerrar sessões PENDING/CONNECTED e remover
+    o nó do cliente no Headscale no instante exato em que um AccessToken expira ou é revogado.
+    """
+    with SessionLocal() as db:
+        from app.models.access_token import AccessToken
+
+        token = db.get(AccessToken, access_token_id)
+        if token is None:
+            return {"status": "not_found", "access_token_id": access_token_id}
+
+        now_utc = datetime.now(timezone.utc)
+        if not SessionRevocationService._is_token_invalid(token, now_utc):
+            return {"status": "still_valid", "access_token_id": access_token_id}
+
+        return SessionRevocationService(db).revoke_sessions_for_access_token(
+            access_token_id,
+            reason=reason,
+            commit=True,
+        )
+
+
 async def cleanup_expired_connections_cron(ctx: dict[str, Any]) -> int:
-    """Cron de rede de segurança para expirar conexões PENDING órfãs."""
+    """Cron de rede de segurança para expirar conexões PENDING órfãs e revogar sessões de tokens vencidos."""
     with SessionLocal() as db:
         count = ConnectionCleanupService(db).cleanup_expired_pending_connections()
+        SessionRevocationService(db).revoke_expired_or_revoked_token_sessions()
     return count
 
 

@@ -7,6 +7,7 @@ from app.worker.tasks import (
     cleanup_headscale_environment,
     expire_connection_job,
     garbage_collect_headscale_cron,
+    revoke_token_sessions_job,
     sync_headscale_state_cron,
 )
 
@@ -23,6 +24,7 @@ class WorkerSettings:
     functions = [
         cleanup_headscale_environment,
         expire_connection_job,
+        revoke_token_sessions_job,
     ]
     cron_jobs = [
         cron(cleanup_expired_connections_cron, minute=set(range(0, 60, 3)), second=0),
