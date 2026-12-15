@@ -45,6 +45,11 @@ async def _background_headscale_sync_loop(interval_seconds: int = 30):
             logger.error("Error in background Headscale state sync loop: %s", e)
 
 
+def _should_run_api_cleanup_loop(settings) -> bool:
+    """Executa o loop de cleanup na API apenas como fallback quando o Worker ARQ não está ativo."""
+    return not (settings.arq_worker_enabled and bool(settings.redis_url))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings = get_settings()
@@ -58,17 +63,23 @@ async def lifespan(_: FastAPI):
     except Exception as e:
         logger.error("Failed to run startup connection cleanup: %s", e)
 
-    cleanup_task = asyncio.create_task(_background_connection_cleanup_loop(interval_seconds=180))
+    cleanup_task = None
+    if _should_run_api_cleanup_loop(settings):
+        cleanup_task = asyncio.create_task(_background_connection_cleanup_loop(interval_seconds=180))
+    else:
+        logger.info("Background connection cleanup loop delegated to ARQ worker.")
+
     sync_task = asyncio.create_task(_background_headscale_sync_loop(interval_seconds=settings.headscale_sync_interval))
 
     yield
 
-    cleanup_task.cancel()
+    if cleanup_task is not None:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
     sync_task.cancel()
-    try:
-        await cleanup_task
-    except asyncio.CancelledError:
-        pass
     try:
         await sync_task
     except asyncio.CancelledError:

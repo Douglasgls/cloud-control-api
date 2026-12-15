@@ -87,7 +87,27 @@ def test_worker_settings_registers_functions_and_crons():
     func_names = {fn.__name__ for fn in WorkerSettings.functions}
     assert "cleanup_headscale_environment" in func_names
     assert "expire_connection_job" in func_names
-    assert len(WorkerSettings.cron_jobs) == 3
+
+    cron_names = {job.coroutine.__name__ for job in WorkerSettings.cron_jobs}
+    assert cron_names == {
+        "cleanup_expired_connections_cron",
+        "garbage_collect_headscale_cron",
+    }
+    assert "sync_headscale_state_cron" not in cron_names
+
+
+def test_api_cleanup_loop_delegated_to_worker_when_arq_and_redis_enabled():
+    from app.main import _should_run_api_cleanup_loop
+
+    assert _should_run_api_cleanup_loop(
+        SimpleNamespace(arq_worker_enabled=True, redis_url="redis://redis:6379/0")
+    ) is False
+    assert _should_run_api_cleanup_loop(
+        SimpleNamespace(arq_worker_enabled=False, redis_url="redis://redis:6379/0")
+    ) is True
+    assert _should_run_api_cleanup_loop(
+        SimpleNamespace(arq_worker_enabled=True, redis_url="")
+    ) is True
 
 
 # ------------------------------------------------------------------------------
