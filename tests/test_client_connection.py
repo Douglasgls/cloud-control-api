@@ -435,7 +435,10 @@ def test_api_confirm_success(client, db_session):
     
     conn_id = res_connect.json()["connection"]["connection_id"]
 
-    res_confirm = client.post("/api/client/confirm", json={"connection_id": conn_id})
+    res_confirm = client.post(
+        "/api/client/confirm",
+        json={"connection_id": conn_id, "access_token": raw_token},
+    )
     assert res_confirm.status_code == 200
     confirm_data = res_confirm.json()
     assert confirm_data["success"] is True
@@ -448,18 +451,40 @@ def test_api_confirm_success(client, db_session):
     assert conn.connected_at is not None
 
     # Test idempotency: second confirm returns 200 OK without error
-    res_confirm_2 = client.post("/api/client/confirm", json={"connection_id": conn_id})
+    res_confirm_2 = client.post(
+        "/api/client/confirm",
+        json={"connection_id": conn_id, "access_token": raw_token},
+    )
     assert res_confirm_2.status_code == 200
     assert res_confirm_2.json()["success"] is True
     assert res_confirm_2.json()["status"] == "CONNECTED"
 
 
 def test_api_confirm_not_found(client, db_session):
-    res = client.post("/api/client/confirm", json={"connection_id": "00000000-0000-0000-0000-000000000000"})
+    raw_token, _, _, _, _ = create_full_valid_setup(db_session)
+    res = client.post(
+        "/api/client/confirm",
+        json={"connection_id": "00000000-0000-0000-0000-000000000000", "access_token": raw_token},
+    )
     assert res.status_code == 404
     data = res.json()
     assert data["success"] is False
     assert data["code"] == "CONNECTION_NOT_FOUND"
+
+
+def test_api_confirm_rejects_missing_or_invalid_access_token(client, db_session):
+    res_missing = client.post(
+        "/api/client/confirm",
+        json={"connection_id": "00000000-0000-0000-0000-000000000000"},
+    )
+    assert res_missing.status_code == 422
+
+    res_invalid = client.post(
+        "/api/client/confirm",
+        json={"connection_id": "00000000-0000-0000-0000-000000000000", "access_token": "invalid-tok"},
+    )
+    assert res_invalid.status_code == 401
+    assert res_invalid.json()["code"] == "TOKEN_NOT_FOUND"
 
 
 def test_api_confirm_expired(client, db_session):
@@ -497,7 +522,7 @@ def test_api_confirm_expired(client, db_session):
     db_session.add(conn)
     db_session.commit()
 
-    res = client.post("/api/client/confirm", json={"connection_id": conn.public_id})
+    res = client.post("/api/client/confirm", json={"connection_id": conn.public_id, "access_token": raw_token})
 
     assert res.status_code == 400
     data = res.json()

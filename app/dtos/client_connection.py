@@ -49,6 +49,7 @@ class ClientConnectionResponseDTO(BaseModel):
 
 class ClientConnectionConfirmRequestDTO(BaseModel):
     connection_id: str = Field(..., description="UUID (public_id) of the Connection record to confirm")
+    access_token: str = Field(..., min_length=1, description="Raw access token that owns this connection")
 
 
 class ClientConnectionConfirmResponseDTO(BaseModel):

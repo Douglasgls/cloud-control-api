@@ -4,7 +4,9 @@
 {$DOMAIN:douglaspaz.site} {
     # Chamadas para a API FastAPI
     handle /api* {
-        reverse_proxy api:8000
+        reverse_proxy api:8000 {
+            header_up X-Real-IP {remote_host}
+        }
     }
 
     # Frontend SPA (Cloud Control App)
