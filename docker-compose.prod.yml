@@ -31,7 +31,9 @@ services:
     image: redis:7-alpine
     container_name: cloud_prod_redis
     restart: always
-    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - prod_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -147,6 +149,7 @@ services:
 
 volumes:
   prod_pg_data:
+  prod_redis_data:
   prod_headscale_data:
   prod_caddy_data:
   prod_caddy_config:

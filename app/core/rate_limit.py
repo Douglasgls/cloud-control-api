@@ -12,11 +12,17 @@ RATE_LIMIT_PREFIX = "ratelimit:"
 
 
 def _extract_client_ip(request: Request) -> str:
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
-        first_ip = forwarded_for.split(",")[0].strip()
-        if first_ip:
-            return first_ip
+    """
+    Extrai o IP real do cliente priorizando `X-Real-IP` (sobrescrito pelo proxy reverso Caddy
+    com `{remote_host}`) e fazendo fallback para `request.client.host`.
+    Não confia no primeiro elemento de `X-Forwarded-For`, pois clientes podem injetá-lo para
+    contornar o rate limiting.
+    """
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip:
+        cleaned = real_ip.strip()
+        if cleaned:
+            return cleaned
     if request.client and request.client.host:
         return request.client.host
     return "unknown"

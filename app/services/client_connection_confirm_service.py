@@ -11,6 +11,7 @@ from app.dtos.client_connection import (
 )
 from app.models.connection_status import ConnectionStatus
 from app.repositories.connection_repository import ConnectionRepository
+from app.services.access_token_resolver import AccessTokenResolver
 
 logger = logging.getLogger(__name__)
 
@@ -22,14 +23,54 @@ class ClientConnectionConfirmService:
         self,
         db: Session,
         connection_repo: Optional[ConnectionRepository] = None,
+        token_resolver: Optional[AccessTokenResolver] = None,
     ) -> None:
         self.db = db
         self.connection_repo = connection_repo or ConnectionRepository(db)
+        self.token_resolver = token_resolver or AccessTokenResolver(db)
 
     def confirm(
         self, request: ClientConnectionConfirmRequestDTO
     ) -> ClientConnectionConfirmResponseDTO:
         logger.info(f"Processing client connection confirmation handshake for Public Connection ID: {request.connection_id}")
+
+        _, access_token = self.token_resolver.resolve(request.access_token)
+        if access_token is None:
+            logger.warning("Connection confirmation failed: access token not found.")
+            return ClientConnectionConfirmResponseDTO(
+                success=False,
+                connection_id=request.connection_id,
+                status="UNAUTHORIZED",
+                code=ValidationCode.TOKEN_NOT_FOUND,
+                message="Invalid access token.",
+            )
+
+        if not access_token.active or access_token.revoked_at is not None:
+            logger.warning("Connection confirmation failed: access token %s is revoked.", access_token.id)
+            return ClientConnectionConfirmResponseDTO(
+                success=False,
+                connection_id=request.connection_id,
+                status="UNAUTHORIZED",
+                code=ValidationCode.TOKEN_REVOKED,
+                message="Access token has been revoked.",
+            )
+
+        now = datetime.now(timezone.utc)
+        if access_token.expires_at is not None:
+            tok_exp = (
+                access_token.expires_at
+                if access_token.expires_at.tzinfo is not None
+                else access_token.expires_at.replace(tzinfo=timezone.utc)
+            )
+            if tok_exp <= now:
+                logger.warning("Connection confirmation failed: access token %s has expired.", access_token.id)
+                return ClientConnectionConfirmResponseDTO(
+                    success=False,
+                    connection_id=request.connection_id,
+                    status="UNAUTHORIZED",
+                    code=ValidationCode.TOKEN_EXPIRED,
+                    message="Access token has expired.",
+                )
 
         connection = self.connection_repo.get_by_public_id(request.connection_id)
         if not connection:
@@ -40,6 +81,20 @@ class ClientConnectionConfirmService:
                 status="UNKNOWN",
                 code=ValidationCode.CONNECTION_NOT_FOUND,
                 message="Connection record not found.",
+            )
+
+        if connection.access_token_id != access_token.id:
+            logger.warning(
+                "Connection confirmation failed: access token %s does not own connection %s.",
+                access_token.id,
+                connection.public_id,
+            )
+            return ClientConnectionConfirmResponseDTO(
+                success=False,
+                connection_id=request.connection_id,
+                status="UNAUTHORIZED",
+                code=ValidationCode.TOKEN_NOT_FOUND,
+                message="Access token does not match this connection.",
             )
 
         # Idempotency check: if already CONNECTED, return success without altering DB

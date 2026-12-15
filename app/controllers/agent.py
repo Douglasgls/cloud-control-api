@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.core.rate_limit import auth_rate_limit
 from app.db.database import get_db
 from app.dtos.agent import AgentAuthenticationDTO, AgentAuthenticationResponseDTO
 from app.services.agent_authentication_service import AgentAuthenticationService
@@ -21,6 +22,7 @@ DBSession = Annotated[Session, Depends(get_db)]
         "Troca o environment_token permanente por um JWT curto de Agent. "
         "Quando expirar, a API Local deve chamar esta rota novamente."
     ),
+    dependencies=[Depends(auth_rate_limit)],
 )
 def authenticate_agent(
     data: AgentAuthenticationDTO, db: DBSession

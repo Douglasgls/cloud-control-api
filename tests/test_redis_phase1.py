@@ -173,14 +173,14 @@ def test_logout_endpoint_revokes_token_immediately(api_client):
     reg = api_client.post(
         "/api/auth/register",
         json={"name": "Douglas", "email": "douglas@example.com", "password": "Password123!"},
-        headers={"X-Forwarded-For": "10.0.0.1"},
+        headers={"X-Real-IP": "10.0.0.1"},
     )
     assert reg.status_code == 201
 
     login = api_client.post(
         "/api/auth/login",
         json={"email": "douglas@example.com", "password": "Password123!"},
-        headers={"X-Forwarded-For": "10.0.0.1"},
+        headers={"X-Real-IP": "10.0.0.1"},
     )
     assert login.status_code == 200
     token = login.json()["access_token"]
@@ -241,7 +241,7 @@ def test_auth_login_returns_429_when_rate_limit_exceeded(api_client, monkeypatch
     monkeypatch.setattr(settings, "rate_limit_auth_max_requests", 2)
     monkeypatch.setattr(settings, "rate_limit_auth_window_seconds", 60)
 
-    headers = {"X-Forwarded-For": "203.0.113.50"}
+    headers = {"X-Real-IP": "203.0.113.50"}
     r1 = api_client.post("/api/auth/login", json={"email": "a@b.com", "password": "wrong"}, headers=headers)
     r2 = api_client.post("/api/auth/login", json={"email": "a@b.com", "password": "wrong"}, headers=headers)
     r3 = api_client.post("/api/auth/login", json={"email": "a@b.com", "password": "wrong"}, headers=headers)
@@ -252,12 +252,55 @@ def test_auth_login_returns_429_when_rate_limit_exceeded(api_client, monkeypatch
     assert int(r3.headers["Retry-After"]) >= 1
 
 
+def test_rate_limit_cannot_be_bypassed_with_spoofed_x_forwarded_for(api_client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "rate_limit_auth_max_requests", 2)
+    monkeypatch.setattr(settings, "rate_limit_auth_window_seconds", 60)
+
+    r1 = api_client.post(
+        "/api/auth/login",
+        json={"email": "a@b.com", "password": "wrong"},
+        headers={"X-Real-IP": "203.0.113.99", "X-Forwarded-For": "1.1.1.1"},
+    )
+    r2 = api_client.post(
+        "/api/auth/login",
+        json={"email": "a@b.com", "password": "wrong"},
+        headers={"X-Real-IP": "203.0.113.99", "X-Forwarded-For": "2.2.2.2"},
+    )
+    r3 = api_client.post(
+        "/api/auth/login",
+        json={"email": "a@b.com", "password": "wrong"},
+        headers={"X-Real-IP": "203.0.113.99", "X-Forwarded-For": "3.3.3.3"},
+    )
+
+    assert r1.status_code == 401
+    assert r2.status_code == 401
+    assert r3.status_code == 429
+
+
+def test_agent_auth_returns_429_when_rate_limit_exceeded(api_client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "rate_limit_auth_max_requests", 2)
+    monkeypatch.setattr(settings, "rate_limit_auth_window_seconds", 60)
+
+    headers = {"X-Real-IP": "198.51.100.77"}
+    payload = {"environment_token": "env-tok-invalid"}
+
+    r1 = api_client.post("/api/agent/auth", json=payload, headers=headers)
+    r2 = api_client.post("/api/agent/auth", json=payload, headers=headers)
+    r3 = api_client.post("/api/agent/auth", json=payload, headers=headers)
+
+    assert r1.status_code == 401
+    assert r2.status_code == 401
+    assert r3.status_code == 429
+
+
 def test_client_connect_returns_429_when_rate_limit_exceeded(api_client, monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "rate_limit_client_max_requests", 2)
     monkeypatch.setattr(settings, "rate_limit_client_window_seconds", 60)
 
-    headers = {"X-Forwarded-For": "198.51.100.25"}
+    headers = {"X-Real-IP": "198.51.100.25"}
     payload = {"access_token": "tok_invalid"}
 
     r1 = api_client.post("/api/client/connect", json=payload, headers=headers)
