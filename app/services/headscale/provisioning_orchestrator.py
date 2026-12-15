@@ -13,6 +13,10 @@ from app.models.provisioning_status import ProvisioningStatus
 from app.realtime.connection_manager import ConnectionManager
 from app.realtime.protocol import WebSocketMessage
 from app.repositories.headscale_preauth_key_repository import HeadscalePreAuthKeyRepository
+from app.services.headscale.policy_service import (
+    HeadscalePolicyService,
+    container_acl_tag,
+)
 from app.services.headscale.provisioning_decision_service import (
     ProvisioningDecision,
     ProvisioningDecisionService,
@@ -55,6 +59,9 @@ class ProvisioningOrchestrator:
         headscale_user_name = f"env_{environment.id}"
         db_user = self.provisioning_service.ensure_environment_user(environment.id, headscale_user_name)
         logger.info(f"[ORCHESTRATOR] Environment Headscale User guaranteed: '{db_user.name}' (DB ID: {db_user.id})")
+
+        # Sync granular Headscale ACL policy (tagOwners + container port rules) before issuing tagged PreAuthKeys
+        HeadscalePolicyService(self.db).sync_policy()
 
         containers = self.db.query(PublishedContainer).filter(PublishedContainer.environment_id == environment_id).all()
         provisioned_container_ids = []
@@ -103,6 +110,7 @@ class ProvisioningOrchestrator:
                     published_container_id=container.id,
                     reusable=False,
                     ephemeral=False,
+                    acl_tags=[container_acl_tag(container.id)],
                 )
                 container.provisioning_status = ProvisioningStatus.KEY_CREATED
                 self.db.commit()
@@ -125,6 +133,7 @@ class ProvisioningOrchestrator:
                         "api_local_container_id": container.api_local_container_id,
                         "container_number": container.container_number,
                         "tailscale_hostname": tailscale_hostname,
+                        "acl_tags": [container_acl_tag(container.id)],
                         "preauth_key": active_key.key_name,
                         "headscale_url": self.settings.effective_headscale_public_url,
                         "headscale_user": db_user.name,

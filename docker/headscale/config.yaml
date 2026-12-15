@@ -27,6 +27,9 @@ database:
   sqlite:
     path: /var/lib/headscale/db.sqlite
 
+policy:
+  mode: database
+
 dns:
   magic_dns: false
   base_domain: cloud.local

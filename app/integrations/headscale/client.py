@@ -50,6 +50,7 @@ class IHeadscaleClient(ABC):
         reusable: bool = False,
         ephemeral: bool = False,
         expiration: Optional[datetime] = None,
+        acl_tags: Optional[list[str]] = None,
     ) -> HeadscalePreAuthKeyDTO:
         pass
 
@@ -83,6 +84,14 @@ class IHeadscaleClient(ABC):
 
     @abstractmethod
     def health_check(self) -> bool:
+        pass
+
+    @abstractmethod
+    def get_policy(self) -> dict[str, Any]:
+        pass
+
+    @abstractmethod
+    def set_policy(self, policy_json: str) -> dict[str, Any]:
         pass
 
 
@@ -226,12 +235,15 @@ class RestHeadscaleClient(IHeadscaleClient):
         reusable: bool = False,
         ephemeral: bool = False,
         expiration: Optional[datetime] = None,
+        acl_tags: Optional[list[str]] = None,
     ) -> HeadscalePreAuthKeyDTO:
         body: dict[str, Any] = {
             "user": user,
             "reusable": reusable,
             "ephemeral": ephemeral,
         }
+        if acl_tags:
+            body["aclTags"] = acl_tags
         if expiration is not None:
             body["expiration"] = expiration.isoformat().replace("+00:00", "Z")
 
@@ -291,3 +303,11 @@ class RestHeadscaleClient(IHeadscaleClient):
             return True
         except Exception:
             return False
+
+    def get_policy(self) -> dict[str, Any]:
+        res = self._request("GET", "/api/v1/policy")
+        return res.json()
+
+    def set_policy(self, policy_json: str) -> dict[str, Any]:
+        res = self._request("PUT", "/api/v1/policy", json_data={"policy": policy_json})
+        return res.json()
