@@ -29,5 +29,5 @@ class AgentAuthenticationService:
             access_token=create_agent_access_token(
                 environment_id=environment.id, user_id=environment.user_id
             ),
-            expires_in=settings.jwt_access_token_expires_in,
+            expires_in=settings.jwt_agent_token_expires_in,
         )

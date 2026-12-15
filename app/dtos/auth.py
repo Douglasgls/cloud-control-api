@@ -30,5 +30,15 @@ class UserResponseDTO(BaseModel):
 
 class LoginResponseDTO(BaseModel):
     access_token: str
+    refresh_token: str
     token_type: str = "bearer"
+    expires_in: int = 1800
     user: UserResponseDTO
+
+
+class RefreshTokenRequestDTO(BaseModel):
+    refresh_token: str = Field(min_length=1)
+
+
+class LogoutRequestDTO(BaseModel):
+    refresh_token: str | None = None

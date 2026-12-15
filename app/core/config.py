@@ -10,7 +10,9 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
-    jwt_access_token_expire_minutes: int = 1440
+    jwt_access_token_expire_minutes: int = 30
+    jwt_refresh_token_expire_days: int = 7
+    jwt_agent_token_expire_minutes: int = 1440
 
     # Headscale Integration Settings
     headscale_url: str = ""
@@ -54,6 +56,10 @@ class Settings(BaseSettings):
     @property
     def jwt_access_token_expires_in(self) -> int:
         return self.jwt_access_token_expire_minutes * 60
+
+    @property
+    def jwt_agent_token_expires_in(self) -> int:
+        return self.jwt_agent_token_expire_minutes * 60
 
     model_config = SettingsConfigDict(
         env_file=".env",
