@@ -23,44 +23,78 @@ class RealtimeManager:
     def __init__(self, connection_manager: ConnectionManager, dispatcher: Dispatcher) -> None:
         self.connection_manager = connection_manager
         self.dispatcher = dispatcher
+        self._sync_locks: dict[str, asyncio.Lock] = {}
+        self._sync_pending: set[str] = set()
+
+    def _get_sync_lock(self, environment_id: str) -> asyncio.Lock:
+        lock = self._sync_locks.get(environment_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._sync_locks[environment_id] = lock
+        return lock
 
     def _update_environment_status(self, environment_id: str, is_online: bool, last_ping: datetime | None = None) -> None:
         with SessionLocal() as db:
             service = EnvironmentService(db)
             service.update_status(environment_id, is_online, last_ping)
 
+    def _persist_snapshot_sync(self, environment_id: str, snapshot: EnvironmentSnapshotDTO) -> None:
+        with SessionLocal() as db:
+            sync_service = EnvironmentSyncService(db)
+            sync_service.sync(environment_id, snapshot)
+
     async def _sync_environment(self, connection: Connection) -> None:
         try:
-            print(f"\n[SYNC ENVIADO] Enviando pedido de sync (environment.sync) para o ambiente: {connection.environment_id}\n")
-            logger.info(f"Sending environment.sync request to environment {connection.environment_id}")
+            logger.info("Sending environment.sync request to environment %s", connection.environment_id)
             response = await self.connection_manager.request_environment_sync(connection)
-            
-            print(f"\n[SYNC RECEBIDO] Resposta de sync recebida com sucesso={response.get('success')} para o ambiente: {connection.environment_id}")
-            print(f"Dados do Snapshot recebido: {response}\n")
-            
+
             if response.get("success"):
                 payload = response.get("payload", {})
-                logger.info(f"Received environment.sync response for {connection.environment_id}. Payload keys: {list(payload.keys())}")
+                logger.info(
+                    "Received environment.sync response for %s (payload keys=%s)",
+                    connection.environment_id,
+                    list(payload.keys()),
+                )
                 snapshot = EnvironmentSnapshotDTO.model_validate(payload)
-                print(f"[SYNC PARSED] Containers parsed from snapshot: {len(snapshot.published_containers)}")
-                logger.info(f"Parsed snapshot with {len(snapshot.published_containers)} published containers for environment {connection.environment_id}")
-                
-                with SessionLocal() as db:
-                    sync_service = EnvironmentSyncService(db)
-                    sync_service.sync(connection.environment_id, snapshot)
+                logger.info(
+                    "Parsed snapshot with %d published containers for environment %s",
+                    len(snapshot.published_containers),
+                    connection.environment_id,
+                )
+
+                await asyncio.to_thread(self._persist_snapshot_sync, connection.environment_id, snapshot)
 
                 # Trigger Headscale Provisioning Orchestrator AFTER snapshot commit
                 with SessionLocal() as db:
                     orchestrator = ProvisioningOrchestrator(db, self.connection_manager)
                     await orchestrator.orchestrate(connection.environment_id)
             else:
-                logger.error(f"Agent returned error on environment.sync: {response.get('error')}")
-                
+                logger.error("Agent returned error on environment.sync: %s", response.get("error"))
+
         except Exception as e:
-            logger.error(f"Failed to sync environment {connection.environment_id}: {str(e)}", exc_info=True)
+            logger.error("Failed to sync environment %s: %s", connection.environment_id, str(e), exc_info=True)
+
+    async def _run_serialized_sync(self, connection: Connection) -> None:
+        env_id = connection.environment_id
+        lock = self._get_sync_lock(env_id)
+        async with lock:
+            while True:
+                self._sync_pending.discard(env_id)
+                await self._sync_environment(connection)
+                if env_id not in self._sync_pending:
+                    break
+                if self.connection_manager.active_connections.get(env_id) is not connection:
+                    self._sync_pending.discard(env_id)
+                    break
 
     def trigger_environment_sync(self, connection: Connection) -> None:
-        asyncio.create_task(self._sync_environment(connection))
+        env_id = connection.environment_id
+        lock = self._get_sync_lock(env_id)
+        if lock.locked():
+            self._sync_pending.add(env_id)
+            logger.debug("Coalescing concurrent environment sync request for %s", env_id)
+            return
+        asyncio.create_task(self._run_serialized_sync(connection))
 
     async def start(self, websocket: WebSocket, environment_id: str, user_id: int) -> None:
         await websocket.accept()
@@ -74,7 +108,7 @@ class RealtimeManager:
         )
         
         self.connection_manager.connect(connection)
-        self._update_environment_status(environment_id, is_online=True, last_ping=now)
+        await asyncio.to_thread(self._update_environment_status, environment_id, is_online=True, last_ping=now)
         AgentPresenceService().mark_online(environment_id, last_ping=now)
         
         # Initiate environment sync as a background task
@@ -86,14 +120,14 @@ class RealtimeManager:
                 try:
                     payload = json.loads(data)
                 except Exception as e:
-                    logger.error(f"Error parsing websocket message JSON: {e}")
+                    logger.error("Error parsing websocket message JSON: %s", e)
                     continue
                 
                 # Renew ephemeral presence in Redis (falls back to PostgreSQL if Redis unavailable)
                 now = datetime.now(timezone.utc)
                 connection.last_heartbeat = now
                 if not AgentPresenceService().mark_online(environment_id, last_ping=now):
-                    self._update_environment_status(environment_id, is_online=True, last_ping=now)
+                    await asyncio.to_thread(self._update_environment_status, environment_id, is_online=True, last_ping=now)
 
                 # Check if it's a Response (has 'success' field)
                 if "success" in payload:
@@ -103,18 +137,37 @@ class RealtimeManager:
                         if future and not future.done():
                             future.set_result(payload)
                         else:
-                            logger.warning(f"Received response for unknown or already completed request_id: {response.request_id}")
+                            logger.warning("Received response for unknown or already completed request_id: %s", response.request_id)
                     except Exception as e:
-                        logger.error(f"Error validating WebSocketResponse: {e}")
+                        logger.error("Error validating WebSocketResponse: %s", e)
                 else:
                     # It is a Request from Agent
                     try:
                         message = WebSocketMessage.model_validate(payload)
                         await self.dispatcher.dispatch(connection, message)
                     except Exception as e:
-                        logger.error(f"Error validating WebSocketMessage: {e}")
+                        logger.error("Error validating WebSocketMessage: %s", e)
                 
         except WebSocketDisconnect:
-            self.connection_manager.disconnect(environment_id)
-            AgentPresenceService().mark_offline(environment_id)
-            self._update_environment_status(environment_id, is_online=False, last_ping=datetime.now(timezone.utc))
+            logger.info("WebSocket disconnected cleanly for environment %s", environment_id)
+        except Exception as exc:
+            logger.warning("WebSocket terminated unexpectedly for environment %s: %s", environment_id, exc)
+        finally:
+            for future in connection.pending_requests.values():
+                if not future.done():
+                    future.cancel()
+            connection.pending_requests.clear()
+
+            removed = self.connection_manager.disconnect(environment_id, connection=connection)
+            if removed:
+                AgentPresenceService().mark_offline(environment_id)
+                await asyncio.to_thread(
+                    self._update_environment_status,
+                    environment_id,
+                    is_online=False,
+                    last_ping=datetime.now(timezone.utc),
+                )
+                lock = self._sync_locks.get(environment_id)
+                if lock is not None and not lock.locked():
+                    self._sync_locks.pop(environment_id, None)
+                    self._sync_pending.discard(environment_id)

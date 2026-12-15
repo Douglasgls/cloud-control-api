@@ -23,10 +23,14 @@ COPY migrations/ ./migrations/
 COPY alembic.ini ./
 COPY entrypoint.sh ./
 
-RUN chmod +x ./entrypoint.sh
+RUN chmod +x ./entrypoint.sh \
+    && useradd --create-home --shell /bin/sh appuser \
+    && chown -R appuser:appuser /app
 
 # Garante que os executáveis do ambiente virtual fiquem disponíveis globalmente
 ENV PATH="/app/.venv/bin:$PATH"
+
+USER appuser
 
 EXPOSE 8000
 

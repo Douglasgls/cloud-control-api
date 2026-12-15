@@ -20,12 +20,16 @@ from app.services.headscale.headscale_state_sync_service import HeadscaleStateSy
 logger = logging.getLogger(__name__)
 
 
+def _run_connection_cleanup_once() -> int:
+    with SessionLocal() as db:
+        return ConnectionCleanupService(db).cleanup_expired_pending_connections()
+
+
 async def _background_connection_cleanup_loop(interval_seconds: int = 180):
     while True:
         try:
             await asyncio.sleep(interval_seconds)
-            with SessionLocal() as db:
-                ConnectionCleanupService(db).cleanup_expired_pending_connections()
+            await asyncio.to_thread(_run_connection_cleanup_once)
         except asyncio.CancelledError:
             break
         except Exception as e:

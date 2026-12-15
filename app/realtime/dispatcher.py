@@ -1,7 +1,10 @@
+import logging
 from typing import Awaitable, Callable
 
 from app.realtime.models import Connection
 from app.realtime.protocol import WebSocketMessage
+
+logger = logging.getLogger(__name__)
 
 
 HandlerFunc = Callable[[Connection, WebSocketMessage], Awaitable[None]]
@@ -19,5 +22,4 @@ class Dispatcher:
         if handler:
             await handler(connection, message)
         else:
-            # Em um cenário real, você poderia registrar um log de aviso ou enviar uma mensagem de erro
-            print(f"No handler registered for message type: {message.type}")
+            logger.warning("No handler registered for WebSocket message type: %s", message.type)

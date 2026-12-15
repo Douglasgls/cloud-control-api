@@ -15,9 +15,19 @@ class ConnectionManager:
     def connect(self, connection: Connection) -> None:
         self.active_connections[connection.environment_id] = connection
 
-    def disconnect(self, environment_id: str) -> None:
-        if environment_id in self.active_connections:
-            del self.active_connections[environment_id]
+    def disconnect(self, environment_id: str, connection: Connection | None = None) -> bool:
+        """
+        Remove a conexão ativa do ambiente.
+        Quando `connection` é informada, só remove se ainda for a instância atualmente registrada,
+        evitando que o encerramento tardio de um socket antigo derrube uma reconexão mais recente.
+        """
+        current = self.active_connections.get(environment_id)
+        if current is None:
+            return False
+        if connection is not None and current is not connection:
+            return False
+        del self.active_connections[environment_id]
+        return True
 
     async def send(
         self,

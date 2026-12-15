@@ -150,6 +150,11 @@ async def sync_headscale_state_cron(ctx: dict[str, Any]) -> None:
 
 
 async def garbage_collect_headscale_cron(ctx: dict[str, Any]) -> dict[str, int | bool]:
-    """Cron periódico de garbage collection de usuários/nós órfãos no Headscale e no banco."""
+    """Cron periódico de garbage collection de usuários/nós órfãos e reconciliação de ACL no Headscale."""
+    from app.services.headscale.policy_service import HeadscalePolicyService
+
     with SessionLocal() as db:
-        return HeadscaleGarbageCollectorService(db).collect()
+        summary = HeadscaleGarbageCollectorService(db).collect()
+        acl_result = HeadscalePolicyService(db).sync_policy()
+        summary["acl_synced"] = bool(acl_result.get("synced"))
+        return summary
