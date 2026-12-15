@@ -44,7 +44,7 @@ services:
   # 3. Servidor de Coordenação VPN (Headscale com DERP Relay)
   # ----------------------------------------------------------------------------
   headscale:
-    image: headscale/headscale:latest
+    image: headscale/headscale:${HEADSCALE_VERSION:-v0.29.7}
     container_name: cloud_prod_headscale
     restart: always
     volumes:

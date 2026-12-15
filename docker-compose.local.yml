@@ -36,7 +36,7 @@ services:
 
   # 2. Servidor de VPN e Coordenação Headscale
   headscale:
-    image: headscale/headscale:latest
+    image: headscale/headscale:${HEADSCALE_VERSION:-v0.29.7}
     container_name: local_cloud_headscale
     command: serve
     restart: unless-stopped
