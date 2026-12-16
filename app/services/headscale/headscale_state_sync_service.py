@@ -11,7 +11,8 @@ from app.integrations.headscale import (
     RestHeadscaleClient,
 )
 from app.integrations.headscale.exceptions import HeadscaleError, HeadscaleConnectionError
-from app.integrations.headscale.mapper import parse_datetime
+from app.integrations.headscale.mapper import extract_node_tags, parse_datetime
+from app.services.headscale.policy_service import build_container_tag_lookup
 
 from app.models.connection_status import ConnectionStatus
 from app.models.headscale_node import HeadscaleNode as DbHeadscaleNode
@@ -86,6 +87,9 @@ class HeadscaleStateSyncService:
 
         # 2. Bulk load existing DB mappings to prevent N+1 queries
         db_users = {u.name: u for u in self.user_repo.list_all()}
+        db_users_by_env = {u.environment_id: u for u in db_users.values()}
+        db_users_by_id = {u.id: u for u in db_users.values()}
+        tag_to_container = build_container_tag_lookup(self.db)
         existing_db_nodes = self.node_repo.bulk_get_all_mapped()
 
         created_count = 0
@@ -98,18 +102,6 @@ class HeadscaleStateSyncService:
         environment_deltas: dict[str, list[dict[str, Any]]] = {}
 
         for api_node in api_nodes:
-            # Determine Headscale user & Environment
-            user_name = api_node.user.name if api_node.user else ""
-            db_user = db_users.get(user_name)
-
-            if not db_user and user_name.startswith("env_"):
-                env_id_part = user_name.replace("env_", "")
-                db_user = self.user_repo.get_by_environment(env_id_part)
-                if db_user:
-                    db_users[user_name] = db_user
-
-            environment_id = db_user.environment_id if db_user else None
-
             # Try matching existing DB node by headscale_node_id, machine_key, or node_key
             mkey = getattr(api_node, "machineKey", None) or getattr(api_node, "machine_key", None)
             nkey = getattr(api_node, "nodeKey", None) or getattr(api_node, "node_key", None)
@@ -119,11 +111,48 @@ class HeadscaleStateSyncService:
             last_seen_dt = parse_datetime(getattr(api_node, "lastSeen", None) or getattr(api_node, "last_seen", None))
             expiry_dt = parse_datetime(getattr(api_node, "expiry", None))
             is_registered = not getattr(api_node, "invalid", False)
+            node_tags = extract_node_tags(api_node)
 
             db_node = (
                 existing_db_nodes.get(str(api_node.id))
                 or (existing_db_nodes.get(mkey) if mkey else None)
                 or (existing_db_nodes.get(nkey) if nkey else None)
+            )
+
+            # Resolve container via ACL tags (Headscale v0.27+/v0.29+ registers tagged nodes under 'tagged-devices')
+            matched_container = next(
+                (tag_to_container[t] for t in node_tags if t in tag_to_container),
+                None,
+            )
+
+            # Determine Headscale user & Environment (user.name -> ACL tag -> existing db_node)
+            user_name = api_node.user.name if api_node.user else ""
+            db_user = db_users.get(user_name)
+
+            if not db_user and user_name.startswith("env_"):
+                env_id_part = user_name.replace("env_", "")
+                db_user = self.user_repo.get_by_environment(env_id_part)
+                if db_user:
+                    db_users[user_name] = db_user
+                    db_users_by_env[db_user.environment_id] = db_user
+                    db_users_by_id[db_user.id] = db_user
+
+            if not db_user and matched_container is not None:
+                db_user = db_users_by_env.get(matched_container.environment_id)
+                if not db_user:
+                    db_user = self.user_repo.get_by_environment(matched_container.environment_id)
+                    if db_user:
+                        db_users[db_user.name] = db_user
+                        db_users_by_env[db_user.environment_id] = db_user
+                        db_users_by_id[db_user.id] = db_user
+
+            if not db_user and db_node is not None and db_node.headscale_user_id:
+                db_user = db_users_by_id.get(db_node.headscale_user_id)
+
+            environment_id = (
+                db_user.environment_id
+                if db_user
+                else (matched_container.environment_id if matched_container is not None else None)
             )
 
             tailscale_ip = ip_addresses[0] if ip_addresses else None
@@ -188,6 +217,7 @@ class HeadscaleStateSyncService:
                     new_node = self.node_repo.create(
                         headscale_node_id=str(api_node.id),
                         headscale_user_id=db_user.id,
+                        published_container_id=matched_container.id if matched_container is not None else None,
                         machine_key=mkey,
                         node_key=nkey,
                         hostname=logical_hostname,
@@ -218,10 +248,13 @@ class HeadscaleStateSyncService:
                     db_node = new_node
 
             # Match Connection: Bind any PENDING connection for this container/environment to db_node
-            if db_node and environment_id:
+            is_container_node = any(t.startswith("tag:ct-") for t in node_tags)
+            if db_node and environment_id and not is_container_node:
                 active_conns = self.connection_repo.list_active_by_environment(environment_id)
                 for conn in active_conns:
                     if conn.status == ConnectionStatus.PENDING and conn.headscale_node_id is None:
+                        if matched_container is not None and conn.published_container_id != matched_container.id:
+                            continue
                         conn.headscale_node_id = db_node.id
                         connections_bound += 1
 

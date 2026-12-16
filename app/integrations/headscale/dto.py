@@ -28,21 +28,22 @@ class HeadscalePreAuthKeyListDTO(BaseModel):
 
 
 class HeadscaleNodeUserDTO(BaseModel):
-    id: str
-    name: str
-    createdAt: str
+    id: str = ""
+    name: str = ""
+    createdAt: Optional[str] = None
 
 
 class HeadscaleNodeDTO(BaseModel):
     id: str
     name: str
     givenName: Optional[str] = None
-    user: HeadscaleNodeUserDTO
+    user: Optional[HeadscaleNodeUserDTO] = None
     machineKey: Optional[str] = None
     nodeKey: Optional[str] = None
     ipAddresses: list[str] = Field(default_factory=list)
     online: bool = False
     invalid: bool = False
+    tags: list[str] = Field(default_factory=list)
     validTags: list[str] = Field(default_factory=list)
     forcedTags: list[str] = Field(default_factory=list)
     createdAt: Optional[str] = None

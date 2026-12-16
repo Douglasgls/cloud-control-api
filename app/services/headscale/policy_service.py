@@ -30,6 +30,15 @@ def client_acl_tag(published_container_id: str) -> str:
     return f"tag:client-{_short_container_id(published_container_id)}"
 
 
+def build_container_tag_lookup(db: Session) -> dict[str, PublishedContainer]:
+    """Mapeia `tag:ct-<id>` e `tag:client-<id>` para o PublishedContainer correspondente."""
+    lookup: dict[str, PublishedContainer] = {}
+    for ct in db.scalars(select(PublishedContainer)).all():
+        lookup[container_acl_tag(ct.id)] = ct
+        lookup[client_acl_tag(ct.id)] = ct
+    return lookup
+
+
 class HeadscalePolicyService:
     """
     Constrói e sincroniza políticas ACL de isolamento por container no Headscale

@@ -10,13 +10,36 @@ logger = logging.getLogger(__name__)
 
 
 def _fetch_headscale_nodes_for_environment(environment_id: str) -> tuple[str, list]:
+    from sqlalchemy import select
+
+    from app.integrations.headscale.mapper import extract_node_tags
+    from app.models.published_container import PublishedContainer
+    from app.repositories.headscale_user_repository import HeadscaleUserRepository
+    from app.services.headscale.policy_service import client_acl_tag, container_acl_tag
+
     with SessionLocal() as db:
         node_service = HeadscaleNodeService(db)
-        from app.repositories.headscale_user_repository import HeadscaleUserRepository
         user_repo = HeadscaleUserRepository(db)
         db_user = user_repo.get_by_environment(environment_id)
         headscale_username = db_user.name if db_user else f"env_{environment_id}"
-        api_nodes = node_service.list(user=headscale_username)
+
+        container_ids = list(
+            db.scalars(
+                select(PublishedContainer.id).where(PublishedContainer.environment_id == environment_id)
+            ).all()
+        )
+        env_tags: set[str] = set()
+        for cid in container_ids:
+            env_tags.add(container_acl_tag(cid))
+            env_tags.add(client_acl_tag(cid))
+
+        all_nodes = node_service.list(user=None)
+        api_nodes = [
+            node
+            for node in all_nodes
+            if (node.user and node.user.name == headscale_username)
+            or any(t in env_tags for t in extract_node_tags(node))
+        ]
         return headscale_username, api_nodes
 
 
