@@ -12,7 +12,7 @@ from app.integrations.headscale.exceptions import (
     HeadscaleError,
     HeadscaleNotFoundError,
 )
-from app.integrations.headscale.mapper import parse_datetime
+from app.integrations.headscale.mapper import extract_node_tags, parse_datetime
 from app.models.connection import Connection
 from app.models.connection_status import ConnectionStatus
 from app.models.environment import Environment
@@ -182,7 +182,12 @@ class HeadscaleGarbageCollectorService:
                 continue
 
             user_name = api_node.user.name if api_node.user else ""
-            if not user_name.startswith("env_"):
+            node_tags = extract_node_tags(api_node)
+            is_managed_tagged_node = any(
+                t.startswith("tag:ct-") or t.startswith("tag:client-")
+                for t in node_tags
+            )
+            if not user_name.startswith("env_") and not is_managed_tagged_node:
                 surviving_api_node_ids.add(node_id_str)
                 continue
 

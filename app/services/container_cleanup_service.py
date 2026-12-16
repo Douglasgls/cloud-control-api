@@ -77,18 +77,34 @@ class ContainerCleanupService:
                 if db_conn_node and db_conn_node.headscale_node_id:
                     nodes_to_delete.add(db_conn_node.headscale_node_id)
 
-        # LAYER 2 & 3: Fallback by hostname directly in Headscale API
+        # LAYER 2 & 3: Fallback by ACL tag and hostname directly in Headscale API
         if headscale_user_name:
             try:
+                from app.integrations.headscale.mapper import extract_node_tags
+                from app.services.headscale.policy_service import client_acl_tag, container_acl_tag
+
                 unique_hostname = build_unique_headscale_hostname(
                     container.name,
                     environment_id,
                     container.container_number,
                 )
                 friendly_name = sanitize_hostname(container.name)
-                # Fetch all nodes for this user from the API
-                api_nodes = self.headscale_node_service.list(user=headscale_user_name)
-                for api_node in api_nodes:
+                expected_tags = {container_acl_tag(container.id), client_acl_tag(container.id)}
+
+                # Fetch all nodes (tagged nodes in Headscale v0.29+ are owned by 'tagged-devices')
+                all_nodes = self.headscale_node_service.list(user=None)
+                for api_node in all_nodes:
+                    node_tags = set(extract_node_tags(api_node))
+                    belongs_by_tag = bool(node_tags & expected_tags)
+                    belongs_by_user = bool(api_node.user and api_node.user.name == headscale_user_name)
+                    if not belongs_by_tag and not belongs_by_user:
+                        continue
+
+                    if belongs_by_tag:
+                        nodes_to_delete.add(str(api_node.id))
+                        logger.info(f"[CLEANUP] Found container/client node by ACL tag: {api_node.name} (ID: {api_node.id})")
+                        continue
+
                     raw_name = (getattr(api_node, 'name', None) or '').lower()
                     given_name = (getattr(api_node, 'given_name', None) or '').lower()
                     candidates = {raw_name, given_name} - {''}
