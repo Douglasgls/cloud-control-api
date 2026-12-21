@@ -157,12 +157,32 @@ class HeadscaleStateSyncService:
 
             tailscale_ip = ip_addresses[0] if ip_addresses else None
             is_online = bool(api_node.online)
+            is_container_node = any(t.startswith("tag:ct-") for t in node_tags)
+            is_client_node = (
+                any(t.startswith("tag:client-") for t in node_tags)
+                or (
+                    not is_container_node
+                    and (
+                        (logical_hostname or "").lower().startswith("client-")
+                        or (given_name or "").lower().startswith("client-")
+                    )
+                )
+            )
+
             if is_online:
                 online_count += 1
             else:
                 offline_count += 1
 
             if db_node:
+                # Auto-saneamento: nós de cliente nunca devem apontar para published_container_id
+                if is_client_node and db_node.published_container_id is not None:
+                    db_node.published_container_id = None
+                    self.db.flush()
+                elif not is_client_node and matched_container is not None and db_node.published_container_id is None:
+                    db_node.published_container_id = matched_container.id
+                    self.db.flush()
+
                 # Normaliza last_seen para comparação (DB pode estar naive)
                 db_last_seen = db_node.last_seen.replace(tzinfo=timezone.utc) if db_node.last_seen and db_node.last_seen.tzinfo is None else db_node.last_seen
                 
@@ -200,7 +220,7 @@ class HeadscaleStateSyncService:
                     updated_count += 1
 
                     if environment_id:
-                        p_container_id = self._resolve_proxmox_container_id(db_node)
+                        p_container_id = None if is_client_node else self._resolve_proxmox_container_id(db_node)
                         environment_deltas.setdefault(environment_id, []).append({
                             "action": action,
                             "node_id": db_node.id,
@@ -217,7 +237,9 @@ class HeadscaleStateSyncService:
                     new_node = self.node_repo.create(
                         headscale_node_id=str(api_node.id),
                         headscale_user_id=db_user.id,
-                        published_container_id=matched_container.id if matched_container is not None else None,
+                        published_container_id=(
+                            matched_container.id if (matched_container is not None and not is_client_node) else None
+                        ),
                         machine_key=mkey,
                         node_key=nkey,
                         hostname=logical_hostname,
@@ -234,7 +256,7 @@ class HeadscaleStateSyncService:
                     created_count += 1
 
                     if environment_id:
-                        p_container_id = self._resolve_proxmox_container_id(new_node)
+                        p_container_id = None if is_client_node else self._resolve_proxmox_container_id(new_node)
                         environment_deltas.setdefault(environment_id, []).append({
                             "action": "NODE_CREATED",
                             "node_id": new_node.id,
@@ -248,7 +270,6 @@ class HeadscaleStateSyncService:
                     db_node = new_node
 
             # Match Connection: Bind any PENDING connection for this container/environment to db_node
-            is_container_node = any(t.startswith("tag:ct-") for t in node_tags)
             if db_node and environment_id and not is_container_node:
                 active_conns = self.connection_repo.list_active_by_environment(environment_id)
                 for conn in active_conns:

@@ -52,6 +52,9 @@ def _resolve_friendly_hostname(
     if container_dto.hostname:
         provided = sanitize_hostname(container_dto.hostname)
         if name_slug:
+            # Defesa em profundidade: nunca aceitar hostname de cliente (client-*) para o endpoint do container
+            if provided.startswith("client-"):
+                return name_slug
             # Se o hostname veio com sufixo de colisão do Headscale (<nome>-1, <nome>-2)
             # ou com o formato único (<nome>-<ctid>-<env>), preserva o nome amigável.
             if re.fullmatch(rf"{re.escape(name_slug)}-\d+", provided):

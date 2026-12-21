@@ -167,7 +167,8 @@ def test_state_sync_resolves_tagged_devices_updates_online_creates_client_and_no
     client_node = db.query(HeadscaleNode).filter_by(headscale_node_id="12").first()
     assert client_node is not None
     assert client_node.online is True
-    assert client_node.published_container_id == ct.id
+    # Nó de cliente NUNCA deve ser vinculado a published_container_id
+    assert client_node.published_container_id is None
 
     db.refresh(pending_conn)
     assert pending_conn.headscale_node_id == client_node.id
@@ -175,8 +176,89 @@ def test_state_sync_resolves_tagged_devices_updates_online_creates_client_and_no
     ws_manager.send.assert_awaited_once()
     sent_msg = ws_manager.send.await_args.args[1]
     assert sent_msg.payload["environment_id"] == env.id
-    assert len(sent_msg.payload["deltas"]) == 2
+    deltas_by_id = {d["headscale_node_id"]: d for d in sent_msg.payload["deltas"]}
+    assert deltas_by_id["11"]["proxmox_container_id"] == 100
+    assert deltas_by_id["12"]["proxmox_container_id"] is None
     db.close()
+
+
+def test_published_node_sync_ignores_client_nodes_and_matches_tagged_container():
+    from types import SimpleNamespace
+    from app.dtos.environment_sync import PublishedTailscaleNodeSnapshotDTO
+    from app.services.published_node_sync_service import PublishedNodeSyncService
+
+    ct = SimpleNamespace(
+        id="34ef1dc7-d540-4000-8000-000000000001",
+        environment_id="env-1",
+        name="filegator",
+        container_number=100,
+    )
+    node_dto = PublishedTailscaleNodeSnapshotDTO(
+        hostname="filegator-100-b2aab5",
+        tailscale_ip="100.64.0.1",
+        online=True,
+        installed=True,
+        service_running=True,
+    )
+    client_node = HeadscaleMapper.to_node(
+        HeadscaleNodeDTO(
+            id="12",
+            name="client-filegator",
+            givenName="client-filegator",
+            user=None,
+            ipAddresses=["100.64.0.2"],
+            online=True,
+            tags=[client_acl_tag(ct.id)],
+        )
+    )
+    ct_node = HeadscaleMapper.to_node(
+        HeadscaleNodeDTO(
+            id="11",
+            name="filegator-100-b2aab5",
+            givenName="filegator-100-b2aab5",
+            user=None,
+            ipAddresses=["100.64.0.1"],
+            online=True,
+            tags=[container_acl_tag(ct.id)],
+        )
+    )
+
+    # Apenas nó de cliente presente: NÃO pode cair no fallback len == 1
+    assert (
+        PublishedNodeSyncService._select_matching_headscale_node(
+            api_nodes=[client_node],
+            container=ct,
+            node_dto=node_dto,
+            unique_hostname="filegator-100-b2aab5",
+            friendly_hostname="filegator",
+        )
+        is None
+    )
+
+    # Com ambos presentes, seleciona exclusivamente o nó do container
+    matched = PublishedNodeSyncService._select_matching_headscale_node(
+        api_nodes=[client_node, ct_node],
+        container=ct,
+        node_dto=node_dto,
+        unique_hostname="filegator-100-b2aab5",
+        friendly_hostname="filegator",
+    )
+    assert matched is not None
+    assert matched.id == "11"
+
+
+def test_network_endpoint_friendly_hostname_never_accepts_client_prefix():
+    from app.dtos.environment_sync import PublishedContainerSnapshotDTO
+    from app.services.network_endpoint_sync_service import _resolve_friendly_hostname
+
+    dto = PublishedContainerSnapshotDTO(
+        id="local-100",
+        container_number=100,
+        name="filegator",
+        hostname="client-filegator",
+        status="running",
+    )
+    assert _resolve_friendly_hostname(dto, environment_id="b2aab5f3-9af9-4284-b32b-483ca76526ea") == "filegator"
 
 
 def test_node_sync_handler_returns_tagged_devices_for_environment_only(db_factory):
