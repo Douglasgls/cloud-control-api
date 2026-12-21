@@ -18,6 +18,11 @@ class HeadscalePreAuthKeyRepository:
             select(HeadscalePreAuthKey).where(HeadscalePreAuthKey.headscale_key_id == headscale_key_id)
         )
 
+    def get_by_key_name(self, key_name: str) -> HeadscalePreAuthKey | None:
+        return self.db.scalar(
+            select(HeadscalePreAuthKey).where(HeadscalePreAuthKey.key_name == key_name)
+        )
+
     def get_by_container(self, published_container_id: str) -> list[HeadscalePreAuthKey]:
         return list(
             self.db.scalars(

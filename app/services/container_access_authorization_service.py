@@ -49,7 +49,9 @@ class ContainerAccessAuthorizationService:
         return None
 
     def _validate_token_active(self, context: AuthorizedConnectionContext) -> Optional[ValidationResult]:
-        if context.access_token and not context.access_token.active:
+        if context.access_token and (
+            not context.access_token.active or context.access_token.revoked_at is not None
+        ):
             return ValidationResult(
                 allowed=False,
                 code=ValidationCode.TOKEN_REVOKED,

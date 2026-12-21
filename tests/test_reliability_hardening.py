@@ -166,3 +166,101 @@ def test_network_endpoints_enforces_client_rate_limit(monkeypatch):
     assert r1.status_code == 401
     assert r2.status_code == 401
     assert r3.status_code == 429
+
+
+def test_realtime_manager_syncs_new_connection_when_agent_reconnects_mid_sync():
+    async def _run():
+        cm = ConnectionManager()
+        manager = RealtimeManager(cm, Dispatcher())
+        conn_old = _make_conn("env-reconn-1")
+        conn_new = _make_conn("env-reconn-1")
+        cm.connect(conn_old)
+
+        synced_conns: list[Connection] = []
+        started_old = asyncio.Event()
+        release_old = asyncio.Event()
+
+        async def fake_sync(c: Connection):
+            synced_conns.append(c)
+            if c is conn_old:
+                started_old.set()
+                await release_old.wait()
+
+        manager._sync_environment = fake_sync
+
+        manager.trigger_environment_sync(conn_old)
+        await started_old.wait()
+
+        # Agente reconecta enquanto o sync antigo ainda segura o lock
+        cm.connect(conn_new)
+        manager.trigger_environment_sync(conn_new)
+
+        release_old.set()
+        await asyncio.sleep(0.05)
+
+        assert synced_conns == [conn_old, conn_new]
+
+    asyncio.run(_run())
+
+
+def test_connection_request_times_out_and_cleans_pending_requests():
+    async def _run():
+        ws = MagicMock()
+        ws.send_text = AsyncMock()
+        conn = Connection(
+            environment_id="env-timeout",
+            user_id=1,
+            connected_at=datetime.now(timezone.utc),
+            last_heartbeat=datetime.now(timezone.utc),
+            websocket=ws,
+        )
+        try:
+            await conn.request("environment.sync", {}, timeout=0.05)
+            assert False, "Expected TimeoutError"
+        except asyncio.TimeoutError:
+            pass
+        assert conn.pending_requests == {}
+
+    asyncio.run(_run())
+
+
+def test_preauthkey_expire_finds_key_by_key_name_and_marks_used():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.base import Base
+    from app.models.environment import Environment
+    from app.models.headscale_preauth_key import HeadscalePreAuthKey
+    from app.models.headscale_user import HeadscaleUser
+    from app.models.user import User
+    from app.services.headscale.preauthkey_service import HeadscalePreAuthKeyService
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+
+    user = User(name="Admin", email="a@test.com", password_hash="h")
+    db.add(user)
+    db.flush()
+    env = Environment(id="env-pk", user_id=user.id, name="env", environment_token_hash="eh")
+    db.add(env)
+    db.flush()
+    hs_user = HeadscaleUser(environment_id=env.id, headscale_user_id="1", name="env_env-pk")
+    db.add(hs_user)
+    db.flush()
+    db_key = HeadscalePreAuthKey(
+        headscale_user_id=hs_user.id,
+        headscale_key_id="42",
+        key_name="hskey_secret_raw_value",
+        used=False,
+    )
+    db.add(db_key)
+    db.commit()
+
+    fake_client = MagicMock()
+    svc = HeadscalePreAuthKeyService(db, client=fake_client)
+    svc.expire("env_env-pk", "hskey_secret_raw_value")
+
+    db.refresh(db_key)
+    assert db_key.used is True
+    fake_client.expire_preauth_key.assert_called_once_with("env_env-pk", "hskey_secret_raw_value")
+    db.close()
