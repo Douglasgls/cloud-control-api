@@ -83,7 +83,7 @@ class HeadscalePreAuthKeyService:
         logger.info(f"Expiring PreAuthKey {key_snippet} for user '{user_name}'")
         self.client.expire_preauth_key(user_name, key_name)
         
-        db_key = self.repository.get_by_headscale_id(key_name)
+        db_key = self.repository.get_by_key_name(key_name) or self.repository.get_by_headscale_id(key_name)
         if db_key:
             self.repository.update(db_key, used=True)
             self.db.commit()

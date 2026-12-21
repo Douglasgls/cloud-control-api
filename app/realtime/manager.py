@@ -78,12 +78,15 @@ class RealtimeManager:
         env_id = connection.environment_id
         lock = self._get_sync_lock(env_id)
         async with lock:
-            while True:
+            current_conn: Connection | None = connection
+            while current_conn is not None:
                 self._sync_pending.discard(env_id)
-                await self._sync_environment(connection)
+                await self._sync_environment(current_conn)
                 if env_id not in self._sync_pending:
                     break
-                if self.connection_manager.active_connections.get(env_id) is not connection:
+                # Se houve reconexão enquanto o sync anterior rodava, sincroniza a conexão mais recente.
+                current_conn = self.connection_manager.active_connections.get(env_id)
+                if current_conn is None:
                     self._sync_pending.discard(env_id)
                     break
 
@@ -107,7 +110,14 @@ class RealtimeManager:
             websocket=websocket
         )
         
+        previous_conn = self.connection_manager.active_connections.get(environment_id)
         self.connection_manager.connect(connection)
+        if previous_conn is not None and previous_conn is not connection:
+            for future in previous_conn.pending_requests.values():
+                if not future.done():
+                    future.cancel()
+            previous_conn.pending_requests.clear()
+
         await asyncio.to_thread(self._update_environment_status, environment_id, is_online=True, last_ping=now)
         AgentPresenceService().mark_online(environment_id, last_ping=now)
         
