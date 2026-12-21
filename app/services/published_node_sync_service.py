@@ -125,7 +125,9 @@ class PublishedNodeSyncService:
                 
                 # Sync HeadscaleNode entity into headscale_nodes DB table
                 try:
+                    from app.integrations.headscale.mapper import extract_node_tags
                     from app.services.headscale.node_service import HeadscaleNodeService
+                    from app.services.headscale.policy_service import container_acl_tag
                     from app.repositories.headscale_user_repository import HeadscaleUserRepository
                     from app.services.network_endpoint_sync_service import (
                         build_unique_headscale_hostname,
@@ -136,7 +138,14 @@ class PublishedNodeSyncService:
                     db_user = user_repo.get_by_environment(container.environment_id)
                     if db_user:
                         node_service = HeadscaleNodeService(self.db)
-                        api_nodes = node_service.list(db_user.name)
+                        expected_ct_tag = container_acl_tag(container.id)
+                        all_api_nodes = node_service.list(user=None)
+                        api_nodes = [
+                            n
+                            for n in all_api_nodes
+                            if (n.user and n.user.name == db_user.name)
+                            or expected_ct_tag in extract_node_tags(n)
+                        ]
                         matched_node = self._select_matching_headscale_node(
                             api_nodes=api_nodes,
                             container=container,
@@ -182,10 +191,27 @@ class PublishedNodeSyncService:
         if not api_nodes:
             return None
 
+        from app.integrations.headscale.mapper import extract_node_tags
+        from app.services.headscale.policy_service import container_acl_tag
+
+        def _is_client_node(node) -> bool:
+            tags = extract_node_tags(node)
+            if any(t.startswith("tag:client-") for t in tags):
+                return True
+            if any(t.startswith("tag:ct-") for t in tags):
+                return False
+            raw_name = (getattr(node, "name", "") or "").lower()
+            raw_given = (getattr(node, "given_name", "") or "").lower()
+            return raw_name.startswith("client-") or raw_given.startswith("client-")
+
+        container_nodes = [n for n in api_nodes if not _is_client_node(n)]
+        if not container_nodes:
+            return None
+
         target_ip = (node_dto.tailscale_ip or "").split()[0].strip() if node_dto.tailscale_ip else ""
 
         # 1. Strong identity match (node_key / machine_key / IP)
-        for n in api_nodes:
+        for n in container_nodes:
             if node_dto.node_key and getattr(n, "node_key", None) == node_dto.node_key:
                 return n
             if node_dto.machine_id and getattr(n, "machine_key", None) == node_dto.machine_id:
@@ -194,10 +220,17 @@ class PublishedNodeSyncService:
             if target_ip and target_ip in ip_list:
                 return n
 
-        # 2. Unique deterministic Headscale hostname match (prefer online)
+        # 2. Exact container ACL tag match (prefer online)
+        expected_ct_tag = container_acl_tag(container.id)
+        tag_matches = [n for n in container_nodes if expected_ct_tag in extract_node_tags(n)]
+        if tag_matches:
+            online_match = next((n for n in tag_matches if getattr(n, "online", False)), None)
+            return online_match or tag_matches[0]
+
+        # 3. Unique deterministic Headscale hostname match (prefer online)
         unique_matches = [
             n
-            for n in api_nodes
+            for n in container_nodes
             if (getattr(n, "name", "") or "").lower() == unique_hostname.lower()
             or (getattr(n, "given_name", "") or "").lower() == unique_hostname.lower()
         ]
@@ -205,11 +238,11 @@ class PublishedNodeSyncService:
             online_match = next((n for n in unique_matches if getattr(n, "online", False)), None)
             return online_match or unique_matches[0]
 
-        # 3. Legacy name/given_name match (prefer online)
+        # 4. Legacy name/given_name match (prefer online)
         name_targets = {container.name.lower(), friendly_hostname.lower()}
         name_matches = [
             n
-            for n in api_nodes
+            for n in container_nodes
             if (getattr(n, "name", "") or "").lower() in name_targets
             or (getattr(n, "given_name", "") or "").lower() in name_targets
         ]
@@ -217,7 +250,7 @@ class PublishedNodeSyncService:
             online_match = next((n for n in name_matches if getattr(n, "online", False)), None)
             return online_match or name_matches[0]
 
-        if len(api_nodes) == 1:
-            return api_nodes[0]
+        if len(container_nodes) == 1:
+            return container_nodes[0]
 
         return None
